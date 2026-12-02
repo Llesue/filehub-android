@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import filehub.android.FileHubApplication
 import filehub.android.R
+import filehub.android.core.rethrowIfCancellation
 import filehub.android.core.model.FileKind
 import filehub.android.core.model.SearchResult
 import filehub.android.data.FilesRepository
@@ -260,6 +261,7 @@ class SearchViewModel(
             for ((token, code) in deletes) {
                 runCatching { filesRepository.deleteConfirm(profile, token, code) }
                     .onFailure { error ->
+                        error.rethrowIfCancellation()
                         _state.update {
                             it.copy(
                                 actionLoading = false,
@@ -304,6 +306,7 @@ class SearchViewModel(
                     _state.update { it.copy(indexStatus = status, indexLoading = false) }
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(indexLoading = false, indexError = error.toUserMessage(application))
                     }
@@ -340,6 +343,7 @@ class SearchViewModel(
                     _state.update { it.copy(indexLoading = false) }
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(indexLoading = false, indexError = error.toUserMessage(application))
                     }

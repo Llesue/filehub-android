@@ -97,6 +97,15 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -115,6 +124,7 @@ import java.io.File
 import filehub.android.R
 import filehub.android.core.model.BrowserViewMode
 import filehub.android.core.model.FileEntry
+import filehub.android.core.model.supportsServerVersion
 import filehub.android.core.model.ServerProfile
 import filehub.android.core.model.FileRoot
 import filehub.android.core.model.FileKind
@@ -154,6 +164,7 @@ fun FileBrowserScreen(
     val compact = shell == ShellMode.Compact
     val imageLoader by viewModel.imageLoader.collectAsStateWithLifecycle()
     val pickerState by directoryPicker.state.collectAsStateWithLifecycle()
+    val browserFocus = remember { FocusRequester() }
     var newFolder by remember { mutableStateOf(false) }
     var newFile by remember { mutableStateOf(false) }
     var renameEntry by remember { mutableStateOf<FileEntry?>(null) }
@@ -170,6 +181,9 @@ fun FileBrowserScreen(
     }
     LaunchedEffect(tabletCreateRequest) {
         if (tabletMode && tabletCreateRequest > 0) createSheet = true
+    }
+    LaunchedEffect(Unit) {
+        browserFocus.requestFocus()
     }
     val context = LocalContext.current
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -265,6 +279,10 @@ fun FileBrowserScreen(
     }
 
     fun openEntry(entry: FileEntry) {
+        if (!entry.readable) {
+            viewModel.showPermissionDenied()
+            return
+        }
         when (entry.kind) {
             FileKind.Audio -> {
                 requestNotificationPermission()
@@ -300,17 +318,31 @@ fun FileBrowserScreen(
     }
     val selectedEntries = state.entries.filter { it.name in state.selected }
     val singleSelected = selectedEntries.singleOrNull()
-    val canDownload = selectedEntries.any { !it.isDir }
-    val canZip = state.root?.isRemote != true && selectedEntries.size > 1
+    val remoteOps = state.root?.isRemote != true ||
+        supportsServerVersion(state.profile?.serverVersion, "0.2.12")
+    val canDownload = selectedEntries.any { !it.isDir && it.readable }
+    val canZip = !state.readOnly &&
+        selectedEntries.size > 1 &&
+        selectedEntries.all { it.readable } &&
+        (state.root?.isRemote != true || remoteOps)
     val canExtract = singleSelected != null && !singleSelected.isDir &&
         singleSelected.name.endsWith(".zip", ignoreCase = true) &&
-        state.root?.isRemote != true
+        singleSelected.writable &&
+        !state.readOnly &&
+        (state.root?.isRemote != true || remoteOps)
     val canOpenAsText = singleSelected != null && !singleSelected.isDir &&
-        singleSelected.kind == FileKind.File
-    val canShare = state.root?.isRemote != true &&
-        selectedEntries.isNotEmpty() &&
+        singleSelected.readable && singleSelected.kind == FileKind.File
+    val canShare = selectedEntries.isNotEmpty() &&
         selectedEntries.size <= 100 &&
-        (selectedEntries.size == 1 || selectedEntries.none { it.isDir })
+        (selectedEntries.size == 1 || selectedEntries.none { it.isDir }) &&
+        selectedEntries.all { it.readable } &&
+        (state.root?.isRemote != true || (remoteOps && selectedEntries.size == 1))
+    val canMoveSelection = !state.readOnly &&
+        selectedEntries.isNotEmpty() &&
+        selectedEntries.all { it.writable && it.canDelete }
+    val canDeleteSelection = !state.readOnly &&
+        selectedEntries.isNotEmpty() &&
+        selectedEntries.all { it.canDelete }
 
     val textEntry = state.previewEntry?.takeIf { entry ->
         !entry.isDir && (
@@ -357,7 +389,8 @@ fun FileBrowserScreen(
                                 session = state.previewSession,
                                 onClose = viewModel::closePreview,
                                 onSaved = viewModel::refresh,
-                                allowEditing = true,
+                                allowEditing = textEntry.writable && !state.readOnly,
+                                markdownImages = viewModel.markdownImageContext(textEntry, path),
                             )
                         } else {
                             DocumentLoading(
@@ -381,7 +414,8 @@ fun FileBrowserScreen(
                         session = state.previewSession,
                         onClose = viewModel::closePreview,
                         onSaved = viewModel::refresh,
-                        allowEditing = true,
+                        allowEditing = textEntry.writable && !state.readOnly,
+                        markdownImages = viewModel.markdownImageContext(textEntry, path),
                     )
                 } else {
                     DocumentLoading(
@@ -397,7 +431,33 @@ fun FileBrowserScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .focusRequester(browserFocus)
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                val target = singleSelected
+                if (
+                    event.type == KeyEventType.KeyDown &&
+                    event.key == Key.F2 &&
+                    target != null &&
+                    target.writable &&
+                    !state.readOnly &&
+                    state.previewEntry == null &&
+                    state.selectedEntry == null &&
+                    state.deletePreview == null &&
+                    renameEntry == null &&
+                    !newFolder &&
+                    !newFile
+                ) {
+                    renameEntry = target
+                    true
+                } else {
+                    false
+                }
+            },
+    ) {
         AnimatedVisibility(
             visible = if (tabletMode) {
                 state.selectionMode
@@ -589,6 +649,8 @@ fun FileBrowserScreen(
             SelectionBar(
                 count = state.selected.size,
                 showShare = canShare,
+                showMove = canMoveSelection,
+                showDelete = canDeleteSelection,
                 onMove = {
                     transferMove = true
                     openDirectoryPicker()
@@ -955,7 +1017,7 @@ fun FileBrowserScreen(
                                                             viewModel.showDetails(entry)
                                                         },
                                                     )
-                                                    if (!entry.isDir) {
+                                                    if (!entry.isDir && entry.readable) {
                                                         ContextAction(
                                                             text = stringResource(R.string.transfer_download_action),
                                                             onClick = {
@@ -965,7 +1027,9 @@ fun FileBrowserScreen(
                                                             },
                                                         )
                                                     }
-                                                    if (state.root?.isRemote != true) {
+                                                    if (entry.readable && !state.readOnly &&
+                                                        (state.root?.isRemote != true || remoteOps)
+                                                    ) {
                                                         ContextAction(
                                                             text = stringResource(R.string.context_zip),
                                                             onClick = {
@@ -982,7 +1046,7 @@ fun FileBrowserScreen(
                                                             },
                                                         )
                                                     }
-                                                    if (!state.readOnly) {
+                                                    if (!state.readOnly && entry.writable) {
                                                         ContextAction(
                                                             text = stringResource(R.string.action_rename),
                                                             onClick = {
@@ -990,6 +1054,8 @@ fun FileBrowserScreen(
                                                                 renameEntry = entry
                                                             },
                                                         )
+                                                    }
+                                                    if (entry.readable) {
                                                         ContextAction(
                                                             text = stringResource(R.string.copy_to),
                                                             onClick = {
@@ -998,6 +1064,8 @@ fun FileBrowserScreen(
                                                                 openDirectoryPicker(listOf(entry))
                                                             },
                                                         )
+                                                    }
+                                                    if (!state.readOnly && entry.canDelete) {
                                                         ContextAction(
                                                             text = stringResource(R.string.move_to),
                                                             onClick = {
@@ -1007,7 +1075,9 @@ fun FileBrowserScreen(
                                                             },
                                                         )
                                                     }
-                                                    if (entry.kind == FileKind.File && !entry.isDir) {
+                                                    if (entry.kind == FileKind.File &&
+                                                        !entry.isDir && entry.readable
+                                                    ) {
                                                         ContextAction(
                                                             text = stringResource(R.string.action_open_as_text),
                                                             onClick = {
@@ -1016,9 +1086,9 @@ fun FileBrowserScreen(
                                                             },
                                                         )
                                                     }
-                                                    if (!entry.isDir &&
+                                                    if (!entry.isDir && entry.writable && !state.readOnly &&
                                                         entry.name.endsWith(".zip", ignoreCase = true) &&
-                                                        state.root?.isRemote != true
+                                                        (state.root?.isRemote != true || remoteOps)
                                                     ) {
                                                         ContextAction(
                                                             text = stringResource(R.string.extract),
@@ -1028,7 +1098,7 @@ fun FileBrowserScreen(
                                                             },
                                                         )
                                                     }
-                                                    if (!state.readOnly) {
+                                                    if (!state.readOnly && entry.canDelete) {
                                                         ContextAction(
                                                             text = stringResource(R.string.selection_delete),
                                                             color = MaterialTheme.colorScheme.error,
@@ -1083,20 +1153,24 @@ fun FileBrowserScreen(
                                         selected = entry.name in state.selected,
                                         selectionMode = state.selectionMode,
                                         onEntry = {
-                                            when (entry.kind) {
-                                                FileKind.Audio -> {
-                                                    requestNotificationPermission()
-                                                    viewModel.requestAudioPlay(entry)
-                                                }
-                                                FileKind.Video -> {
-                                                    onPauseAudio()
-                                                    viewModel.enter(entry)
-                                                }
-                                                else -> {
-                                                    if (entry.isDir && onEnterDirectory != null) {
-                                                        onEnterDirectory(entry)
-                                                    } else {
+                                            if (!entry.readable) {
+                                                viewModel.showPermissionDenied()
+                                            } else {
+                                                when (entry.kind) {
+                                                    FileKind.Audio -> {
+                                                        requestNotificationPermission()
+                                                        viewModel.requestAudioPlay(entry)
+                                                    }
+                                                    FileKind.Video -> {
+                                                        onPauseAudio()
                                                         viewModel.enter(entry)
+                                                    }
+                                                    else -> {
+                                                        if (entry.isDir && onEnterDirectory != null) {
+                                                            onEnterDirectory(entry)
+                                                        } else {
+                                                            viewModel.enter(entry)
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1154,22 +1228,26 @@ fun FileBrowserScreen(
                                             selected = entry.name in state.selected,
                                             selectionMode = state.selectionMode,
                                             onEntry = {
-                                                when (entry.kind) {
-                                                    FileKind.Audio -> {
-                                                        requestNotificationPermission()
-                                                        viewModel.requestAudioPlay(entry)
+                                                if (!entry.readable) {
+                                                    viewModel.showPermissionDenied()
+                                                } else {
+                                                    when (entry.kind) {
+                                                        FileKind.Audio -> {
+                                                            requestNotificationPermission()
+                                                            viewModel.requestAudioPlay(entry)
+                                                        }
+                                                        FileKind.Video -> {
+                                                            onPauseAudio()
+                                                            viewModel.enter(entry)
+                                                        }
+                                                        else -> {
+                                                            if (entry.isDir && onEnterDirectory != null) {
+                                                                onEnterDirectory(entry)
+                                                            } else {
+                                                                viewModel.enter(entry)
+                                                            }
+                                                        }
                                                     }
-                                                    FileKind.Video -> {
-                                                        onPauseAudio()
-                                                        viewModel.enter(entry)
-                                                    }
-                                                    else -> {
-                                                    if (entry.isDir && onEnterDirectory != null) {
-                                                        onEnterDirectory(entry)
-                                                    } else {
-                                                        viewModel.enter(entry)
-                                                    }
-                                                }
                                                 }
                                             },
                                             onToggle = { viewModel.toggleSelection(entry) },
@@ -1223,6 +1301,8 @@ fun FileBrowserScreen(
             SelectionBar(
                 count = state.selected.size,
                 showShare = canShare,
+                showMove = canMoveSelection,
+                showDelete = canDeleteSelection,
                 onMove = {
                     transferMove = true
                     openDirectoryPicker()
@@ -1326,7 +1406,7 @@ fun FileBrowserScreen(
                         viewModel.downloadSelected()
                     }
                 }
-                if (!state.readOnly) {
+                if (canMoveSelection) {
                     SheetAction(R.string.copy_to) {
                         moreSheet = false
                         transferMove = false
@@ -1334,7 +1414,7 @@ fun FileBrowserScreen(
                     }
                 }
                 if (singleSelected != null) {
-                    if (!state.readOnly) {
+                    if (!state.readOnly && singleSelected.writable) {
                         SheetAction(R.string.action_rename) {
                             moreSheet = false
                             renameEntry = singleSelected
@@ -1387,6 +1467,7 @@ fun FileBrowserScreen(
     }
     if (state.shareEntries.isNotEmpty() && state.shareCreated == null) {
         val collection = state.shareEntries.size > 1
+        val remoteShare = state.root?.isRemote == true
         ShareCreateDialog(
             entryName = if (collection) {
                 stringResource(R.string.share_collection_count, state.shareEntries.size)
@@ -1394,6 +1475,11 @@ fun FileBrowserScreen(
                 state.shareEntries.first().name
             },
             collection = collection,
+            remote = remoteShare,
+            readOnlyLocked = remoteShare && (
+                state.root?.readOnly == true ||
+                    state.shareEntries.any { !it.writable }
+                ),
             loading = state.shareLoading,
             error = state.shareError,
             onDismiss = viewModel::dismissShare,
@@ -1488,13 +1574,16 @@ fun FileBrowserScreen(
                 viewModel.dismissUnsupported()
                 viewModel.enqueueDownload(unsupported.entry)
             },
-            onShare = if (state.root?.isRemote == true) {
-                null
-            } else {
+            onShare = if (
+                unsupported.entry.readable &&
+                (state.root?.isRemote != true || remoteOps)
+            ) {
                 {
                     viewModel.dismissUnsupported()
                     viewModel.openShare(unsupported.entry)
                 }
+            } else {
+                null
             },
             onDetails = {
                 viewModel.dismissUnsupported()
@@ -1522,6 +1611,7 @@ fun FileBrowserScreen(
             pdfFullWidth = shell == ShellMode.Landscape || shell == ShellMode.Wide,
             tabletMode = tabletMode,
             encoding = state.previewEncoding,
+            markdownImages = viewModel.markdownImageContext(entry),
             playerFactory = viewModel::createPlayer,
             onPageChanged = viewModel::previewPage,
             onLongPress = {
@@ -1535,9 +1625,13 @@ fun FileBrowserScreen(
                 requestNotificationPermission()
                 viewModel.enqueueDownload(entry)
             },
-            onShare = { viewModel.openShare(entry) },
+            onShare = if (entry.readable && (state.root?.isRemote != true || remoteOps)) {
+                { viewModel.openShare(entry) }
+            } else {
+                null
+            },
             onDetails = { viewModel.showDetails(entry) },
-            canDelete = state.root?.readOnly != true,
+            canDelete = !state.readOnly && entry.canDelete,
             onDelete = { viewModel.requestDeletePreview(entry) },
             onVideoEnded = {},
             onClose = {
@@ -1588,6 +1682,8 @@ fun FileBrowserScreen(
 private fun SelectionBar(
     count: Int,
     showShare: Boolean,
+    showMove: Boolean,
+    showDelete: Boolean,
     onMove: () -> Unit,
     onDelete: () -> Unit,
     onShare: () -> Unit,
@@ -1614,19 +1710,23 @@ private fun SelectionBar(
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = onMove, contentPadding = compactPadding) {
-                Text(stringResource(R.string.move_to))
+            if (showMove) {
+                TextButton(onClick = onMove, contentPadding = compactPadding) {
+                    Text(stringResource(R.string.move_to))
+                }
             }
             if (showShare) {
                 TextButton(onClick = onShare, contentPadding = compactPadding) {
                     Text(stringResource(R.string.file_action_share))
                 }
             }
-            TextButton(onClick = onDelete, contentPadding = compactPadding) {
-                Text(
-                    text = stringResource(R.string.selection_delete),
-                    color = MaterialTheme.colorScheme.error,
-                )
+            if (showDelete) {
+                TextButton(onClick = onDelete, contentPadding = compactPadding) {
+                    Text(
+                        text = stringResource(R.string.selection_delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
             }
             TextButton(onClick = onMore, contentPadding = compactPadding) {
                 Text(stringResource(R.string.file_action_more))
@@ -1885,11 +1985,17 @@ private fun FileCard(
         Formatter.formatShortFileSize(context, entry.size)
     }
     val time = relativeTimeText(entry.modified)
-    val meta = if (entry.isDir) {
+    val access = when {
+        !entry.readable -> stringResource(R.string.file_no_access)
+        !entry.writable -> stringResource(R.string.file_read_only)
+        else -> null
+    }
+    val details = if (entry.isDir) {
         if (sizeUnknown || entry.size > 0) "$size · $time" else time
     } else {
         "$size · $time"
     }
+    val meta = if (access != null) "$details · $access" else details
     LaunchedEffect(entry.name, entry.modified, sizeUnknown) {
         if (sizeUnknown && dirSizeState == null) onRequestDirSize()
     }
@@ -1899,6 +2005,7 @@ private fun FileCard(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = minHeight)
+            .alpha(if (entry.hidden) 0.55f else 1f)
             .clip(RoundedCornerShape(8.dp))
             .background(
                 if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
@@ -2211,6 +2318,12 @@ private fun FileDetailsDialog(
                 if (entry.isSymlink) {
                     DetailRow(stringResource(R.string.file_symlink), entry.symlinkState ?: "—")
                 }
+                if (entry.hardlinkCount > 1) {
+                    DetailRow(
+                        stringResource(R.string.file_hardlink_count),
+                        entry.hardlinkCount.toString(),
+                    )
+                }
                 if (entry.kind == FileKind.Image) {
                     ImagePropertiesSection(
                         properties = properties,
@@ -2413,6 +2526,7 @@ internal fun DocumentHost(
     onClose: () -> Unit,
     onSaved: () -> Unit,
     allowEditing: Boolean = true,
+    markdownImages: MarkdownImageContext? = null,
 ) {
     val application = LocalContext.current.applicationContext as android.app.Application
     val documentViewModel: TextEditorViewModel = viewModel(
@@ -2438,6 +2552,7 @@ internal fun DocumentHost(
             startInEdit = false,
             onSaved = onSaved,
             allowEditing = allowEditing,
+            markdownImages = markdownImages,
         )
     }
 }

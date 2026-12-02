@@ -757,68 +757,49 @@ class PhotoSyncWorker(
         onBytes: suspend (Long) -> Unit,
     ): String {
         val uploadSha = if (verifyUpload) sha256 else null
-        var uploadId = existing?.uploadId
-        var chunkSize = existing?.let { 4L * 1024 * 1024 } ?: UPLOAD_CHUNK
-        if (uploadId != null) {
-            val status = runCatching { api.uploadStatus(uploadId) }.getOrNull()
-            if (status == null) {
-                uploadId = null
-            } else {
-                chunkSize = status.chunkSize.takeIf { it > 0 } ?: chunkSize
-                if (uploadSha != null && status.sha256Expected != null &&
-                    status.sha256Expected != uploadSha
-                ) {
-                    // The file changed since this upload session was created.
-                    uploadId = null
-                }
-            }
-        }
-        if (uploadId == null) {
-            val created = api.createUpload(
+        var activeUploadId = existing?.uploadId
+        val transport = filehub.android.data.transfer.UploadTransportFactory.create(api)
+        val result = transport.upload(
+            filehub.android.data.transfer.UploadRequest(
                 rootId = rootId,
                 path = remoteDir,
                 filename = remoteName,
                 totalSize = photo.size,
-                chunkSize = chunkSize,
                 mtime = photo.mtime.takeIf { it > 0 },
                 sha256 = uploadSha,
                 verify = if (uploadSha != null) "auto" else null,
-            )
-            uploadId = created.uploadId
-            chunkSize = created.chunkSize
-        }
-        val sessionId = uploadId ?: error("upload session missing")
-        repo.saveEntry(
-            entry(
-                profileId, photo, remoteDir, remoteName, STATUS_RUNNING, null, 0, sessionId,
-                sha256 = sha256, hashSize = photo.size, hashMtime = photo.mtime,
-                hashVersion = hashVersion,
+                existingUploadId = existing?.uploadId,
+                expectedSha256 = uploadSha,
+                preferredChunkSize = existing?.let { 4L * 1024 * 1024 },
+                readChunk = { offset, length ->
+                    readChunk(photo.uri.toString(), offset, length)
+                },
+                shouldStop = { isStopped },
+                onSession = { session ->
+                    activeUploadId = session.uploadId
+                    repo.saveEntry(
+                        entry(
+                            profileId, photo, remoteDir, remoteName, STATUS_RUNNING, null, 0,
+                            session.uploadId,
+                            sha256 = sha256, hashSize = photo.size, hashMtime = photo.mtime,
+                            hashVersion = hashVersion,
+                        ),
+                    )
+                },
+                onProgress = { bytesDone ->
+                    repo.updateEntry(
+                        profileId = profileId,
+                        signature = photo.signature,
+                        status = STATUS_RUNNING,
+                        uploadId = activeUploadId,
+                        bytesDone = bytesDone,
+                        remotePath = "$remoteDir/$remoteName",
+                        error = null,
+                    )
+                    onBytes(bytesDone)
+                },
             ),
         )
-        val chunks = if (photo.size == 0L) 0 else ((photo.size + chunkSize - 1) / chunkSize).toInt()
-        var received = runCatching { api.uploadStatus(sessionId).receivedChunks }
-            .getOrDefault(emptyList())
-            .toSet()
-        for (index in 0 until chunks) {
-            if (isStopped) throw CancellationException("sync stopped")
-            if (index in received) continue
-            val offset = index * chunkSize
-            val length = min(chunkSize, photo.size - offset)
-            val data = readChunk(photo.uri.toString(), offset, length)
-            api.uploadChunk(sessionId, index, data)
-            received = received + index
-            repo.updateEntry(
-                profileId = profileId,
-                signature = photo.signature,
-                status = STATUS_RUNNING,
-                uploadId = sessionId,
-                bytesDone = min(photo.size, received.size.toLong() * chunkSize),
-                remotePath = "$remoteDir/$remoteName",
-                error = null,
-            )
-            onBytes(min(photo.size, received.size.toLong() * chunkSize))
-        }
-        val complete = api.completeUpload(sessionId)
         repo.saveEntry(
             entry(
                 profileId = profileId,
@@ -828,7 +809,7 @@ class PhotoSyncWorker(
                 status = STATUS_DONE,
                 error = null,
                 bytesDone = photo.size,
-                remotePath = complete.path,
+                remotePath = result.path,
                 sha256 = sha256,
                 hashSize = photo.size,
                 hashMtime = photo.mtime,
@@ -836,7 +817,7 @@ class PhotoSyncWorker(
             ),
         )
         onBytes(photo.size)
-        return complete.path
+        return result.path
     }
 
     /** Returns the ready SHA-256 for a remote path, or null when unavailable. */

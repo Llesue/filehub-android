@@ -14,3 +14,8 @@
 -keepclasseswithmembers class filehub.android.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Markwon's image artifact references optional SVG/GIF decoders. The app only
+# ships the default bitmap decoder, so R8 only needs the references silenced.
+-dontwarn com.caverock.androidsvg.**
+-dontwarn pl.droidsonroids.gif.**

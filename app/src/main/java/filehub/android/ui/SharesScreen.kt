@@ -352,6 +352,18 @@ private fun ShareCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    if (share.remote) {
+                        Text(
+                            text = if (share.upstreamWritable) {
+                                stringResource(R.string.share_remote_badge)
+                            } else {
+                                stringResource(R.string.share_remote_badge) + " · " +
+                                    stringResource(R.string.share_upstream_read_only)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
                 Box {
                     IconButton(onClick = { menuOpen = true }) {
@@ -489,6 +501,7 @@ private fun ShareEditDialog(
         clearPassword: Boolean,
     ) -> Unit,
 ) {
+    val readOnlyLocked = share.remote && !share.upstreamWritable
     var readOnly by remember(share.id) { mutableStateOf(share.readOnly) }
     var expiryChoice by remember(share.id) { mutableStateOf<Int?>(null) }
     var password by remember(share.id) { mutableStateOf("") }
@@ -504,7 +517,18 @@ private fun ShareEditDialog(
                             text = stringResource(R.string.share_read_only),
                             modifier = Modifier.weight(1f),
                         )
-                        AppSwitch(checked = readOnly, onCheckedChange = { readOnly = it })
+                        AppSwitch(
+                            checked = readOnly,
+                            onCheckedChange = { readOnly = it },
+                            enabled = !readOnlyLocked,
+                        )
+                    }
+                    if (readOnlyLocked) {
+                        Text(
+                            text = stringResource(R.string.share_remote_read_only_locked),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 Text(

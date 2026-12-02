@@ -11,6 +11,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import filehub.android.FileHubApplication
 import filehub.android.R
+import filehub.android.core.rethrowIfCancellation
 import filehub.android.core.model.FileEntry
 import filehub.android.core.model.FileKind
 import filehub.android.core.model.FileProperties
@@ -102,6 +103,7 @@ data class FileBrowserState(
     val nextCursor: String? = null,
     val readOnly: Boolean = false,
     val readOnlyReason: String? = null,
+    val token: String? = null,
     val stale: Boolean = false,
     val sort: FileSort = FileSort.Modified,
     val order: SortOrder = SortOrder.Desc,
@@ -274,6 +276,9 @@ class FilesViewModel(
         viewModelScope.launch {
             repository.tokenFor(profile)?.let { token ->
                 activeToken = token
+                _state.update {
+                    if (it.profile?.id == profile.id) it.copy(token = token) else it
+                }
                 _imageLoader.value = thumbnailLoaderFactory.get(profile.id, token)
             }
         }
@@ -322,6 +327,9 @@ class FilesViewModel(
         viewModelScope.launch {
             repository.tokenFor(profile)?.let { token ->
                 activeToken = token
+                _state.update {
+                    if (it.profile?.id == profile.id) it.copy(token = token) else it
+                }
                 _imageLoader.value = thumbnailLoaderFactory.get(profile.id, token)
             }
         }
@@ -344,7 +352,9 @@ class FilesViewModel(
             while (true) {
                 val result = dirSizeLimit.withPermit {
                     kotlinx.coroutines.withTimeoutOrNull(15_000) {
-                        runCatching { repository.dirSize(profile, root.id, path) }.getOrNull()
+                        runCatching { repository.dirSize(profile, root.id, path) }
+                            .onFailure { it.rethrowIfCancellation() }
+                            .getOrNull()
                     }
                 }
                 if (result == null) break
@@ -447,6 +457,7 @@ class FilesViewModel(
             viewModelScope.launch {
                 runCatching { repository.thumbStatus(profile, root.id, path) }
                     .onSuccess { status -> _state.update { it.copy(thumbStatus = status) } }
+                    .onFailure { it.rethrowIfCancellation() }
             }
         }
     }
@@ -473,6 +484,7 @@ class FilesViewModel(
                     }
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(operationError = error.toUserMessage(application))
                     }
@@ -510,6 +522,7 @@ class FilesViewModel(
                     }
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(propertiesLoading = false, propertiesError = error.toUserMessage(application))
                     }
@@ -555,7 +568,7 @@ class FilesViewModel(
                     }
                 }
                 .onFailure { error ->
-                    if (error is CancellationException) throw error
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(operationLoading = false, operationError = error.toUserMessage(application))
                     }
@@ -585,6 +598,7 @@ class FilesViewModel(
                     refresh()
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(operationLoading = false, operationError = error.toUserMessage(application))
                     }
@@ -716,6 +730,7 @@ class FilesViewModel(
                         }
                     }
                     .onFailure { error ->
+                        error.rethrowIfCancellation()
                         showUnsupported(entry, error.toUserMessage(application))
                     }
             }
@@ -731,6 +746,7 @@ class FilesViewModel(
                         _state.update { it.copy(pdfPreviewFile = file, previewLoading = false) }
                     }
                     .onFailure { error ->
+                        error.rethrowIfCancellation()
                         _state.update {
                             it.copy(previewLoading = false, previewError = error.toUserMessage(application))
                         }
@@ -788,6 +804,7 @@ class FilesViewModel(
                     }
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     val message = if (error is FileHubApiException && error.statusCode == 404) {
                         application.getString(R.string.text_editor_disabled)
                     } else {
@@ -813,6 +830,7 @@ class FilesViewModel(
                     _state.update { it.copy(textPreview = text, previewLoading = false) }
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(
                             previewLoading = false,
@@ -843,17 +861,19 @@ class FilesViewModel(
     }
 
     private fun canPreview(entry: FileEntry): Boolean =
-        entry.isMarkdown || when (entry.kind) {
-            FileKind.Image,
-            FileKind.Video,
-            FileKind.Audio,
-            FileKind.Pdf,
-            FileKind.Text,
-            FileKind.Code,
-            FileKind.Config,
-            -> true
-            else -> false
-        }
+        entry.readable && (
+            entry.isMarkdown || when (entry.kind) {
+                FileKind.Image,
+                FileKind.Video,
+                FileKind.Audio,
+                FileKind.Pdf,
+                FileKind.Text,
+                FileKind.Code,
+                FileKind.Config,
+                -> true
+                else -> false
+            }
+            )
 
     private fun probeErrorMessage(reason: String): String = when (reason) {
         "too_large" -> application.getString(R.string.text_too_large)
@@ -893,6 +913,12 @@ class FilesViewModel(
         _state.update { it.copy(operationError = null) }
     }
 
+    fun showPermissionDenied() {
+        _state.update {
+            it.copy(operationError = application.getString(R.string.error_permission_denied))
+        }
+    }
+
     fun updateProfile(profile: ServerProfile) {
         val current = _state.value
         if (current.profile?.id != profile.id) return
@@ -916,11 +942,13 @@ class FilesViewModel(
                     _state.update { it.copy(profile = updated) }
                     repository.tokenFor(updated)?.let { token ->
                         activeToken = token
+                        _state.update { it.copy(token = token) }
                         _imageLoader.value = thumbnailLoaderFactory.get(updated.id, token)
                     }
                     load(path = current.path, append = false)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(
                             loading = false,
@@ -1187,9 +1215,11 @@ class FilesViewModel(
             runCatching { repository.archiveZip(profile, root.id, current.path, names, name) }
                 .onSuccess { job ->
                     _state.update { it.copy(operationLoading = false, selected = emptySet()) }
-                    trackJob(profile, job.jobId, name)
+                    val jobId = job.jobId
+                    if (jobId.isNullOrBlank()) refresh() else trackJob(profile, jobId, name)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(
                             operationLoading = false,
@@ -1211,9 +1241,11 @@ class FilesViewModel(
             runCatching { repository.archiveZip(profile, root.id, current.path, names, name) }
                 .onSuccess { job ->
                     _state.update { it.copy(operationLoading = false, selected = emptySet()) }
-                    trackJob(profile, job.jobId, name)
+                    val jobId = job.jobId
+                    if (jobId.isNullOrBlank()) refresh() else trackJob(profile, jobId, name)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(operationLoading = false, operationError = error.toUserMessage(application))
                     }
@@ -1231,9 +1263,11 @@ class FilesViewModel(
             runCatching { repository.archiveUnzip(profile, root.id, path) }
                 .onSuccess { job ->
                     _state.update { it.copy(operationLoading = false) }
-                    trackJob(profile, job.jobId, entry.name)
+                    val jobId = job.jobId
+                    if (jobId.isNullOrBlank()) refresh() else trackJob(profile, jobId, entry.name)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(operationLoading = false, operationError = error.toUserMessage(application))
                     }
@@ -1262,12 +1296,18 @@ class FilesViewModel(
                 }
             }.onSuccess { job ->
                 _state.update { it.copy(operationLoading = false, selected = emptySet()) }
-                trackJob(
-                    profile = profile,
-                    jobId = job.jobId,
-                    label = fullPaths.firstOrNull() ?: "",
-                )
+                val jobId = job.jobId
+                if (jobId.isNullOrBlank()) {
+                    refresh()
+                } else {
+                    trackJob(
+                        profile = profile,
+                        jobId = jobId,
+                        label = fullPaths.firstOrNull() ?: "",
+                    )
+                }
             }.onFailure { error ->
+                error.rethrowIfCancellation()
                 _state.update {
                     it.copy(operationLoading = false, operationError = error.toUserMessage(application))
                 }
@@ -1311,7 +1351,9 @@ class FilesViewModel(
     }
 
     private suspend fun pollJobOnce(profile: ServerProfile, jobId: String): Boolean {
-        val job = runCatching { repository.jobStatus(profile, jobId) }.getOrNull()
+        val job = runCatching { repository.jobStatus(profile, jobId) }
+            .onFailure { it.rethrowIfCancellation() }
+            .getOrNull()
         if (job == null) {
             if (_state.value.activeJobs.any { it.id == jobId }) {
                 _state.update {
@@ -1401,6 +1443,7 @@ class FilesViewModel(
         viewModelScope.launch {
             runCatching { repository.cancelJob(profile, jobId) }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(operationError = error.toUserMessage(application))
                     }
@@ -1416,7 +1459,9 @@ class FilesViewModel(
         val path = if (current.path.isEmpty()) entry.name else "${current.path}/${entry.name}"
         _state.update { it.copy(operationLoading = true, operationError = null) }
         viewModelScope.launch {
-            val info = runCatching { repository.audioInfo(profile, root.id, path) }.getOrNull()
+            val info = runCatching { repository.audioInfo(profile, root.id, path) }
+                .onFailure { it.rethrowIfCancellation() }
+                .getOrNull()
             _state.update { it.copy(operationLoading = false) }
             when {
                 info == null -> playAudio(profile, root.id, entry, path, info, 0)
@@ -1481,7 +1526,9 @@ class FilesViewModel(
                                 kotlinx.coroutines.delay(1000)
                                 val job = runCatching {
                                     repository.jobStatus(profile, jobId)
-                                }.getOrNull()
+                                }
+                                    .onFailure { it.rethrowIfCancellation() }
+                                    .getOrNull()
                                 if (job == null) return@runCatching null
                                 if (job.status == "completed") {
                                     return@runCatching repository.transcodedUrl(
@@ -1499,7 +1546,9 @@ class FilesViewModel(
                         }
                     }
                     repository.transcodedUrl(profile, rootId, path, trackIndex)
-                }.getOrNull()
+                }
+                    .onFailure { it.rethrowIfCancellation() }
+                    .getOrNull()
                 _state.update { it.copy(operationLoading = false) }
                 if (result == null) {
                     _state.update {
@@ -1587,10 +1636,30 @@ class FilesViewModel(
 
     fun downloadSelected() {
         val current = _state.value
-        current.entries.filter { it.name in current.selected && !it.isDir }.forEach(::enqueueDownload)
+        current.entries
+            .filter { it.name in current.selected && !it.isDir && it.readable }
+            .forEach(::enqueueDownload)
     }
 
     fun createPlayer(): ExoPlayer? = activeToken?.let(mediaPlayerFactory::create)
+
+    fun markdownImageContext(
+        entry: FileEntry,
+        pathOverride: String? = null,
+    ): MarkdownImageContext? {
+        val current = _state.value
+        val profile = current.profile ?: return null
+        val root = current.root ?: return null
+        val token = current.token ?: return null
+        val path = pathOverride
+            ?: if (current.path.isEmpty()) entry.name else "${current.path}/${entry.name}"
+        return MarkdownImageContext(
+            baseUrl = profile.baseUrl,
+            rootId = root.id,
+            markdownPath = path,
+            token = token,
+        )
+    }
 
     fun downloadUrl(entry: FileEntry, inline: Boolean = true): String? {
         val current = _state.value
@@ -1629,7 +1698,7 @@ class FilesViewModel(
     }
 
     fun thumbnailUrl(entry: FileEntry, width: Int = 512): String? {
-        if (!entry.hasPreview) return null
+        if (!entry.hasPreview || !entry.readable) return null
         val current = _state.value
         val profile = current.profile ?: return null
         val root = current.root ?: return null
@@ -1684,6 +1753,7 @@ class FilesViewModel(
                     refresh()
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(operationLoading = false, operationError = error.toUserMessage(application))
                     }

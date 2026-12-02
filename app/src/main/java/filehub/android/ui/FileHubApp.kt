@@ -56,6 +56,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.SystemClock
+import android.widget.Toast
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalContext
@@ -374,6 +375,20 @@ fun FileHubApp(viewModel: AppViewModel) {
                         onThemeChange = viewModel::setTheme,
                         language = language,
                         onLanguageChange = onLanguageChange,
+                        showHidden = session.showHidden,
+                        onShowHiddenChange = { enabled ->
+                            viewModel.setShowHidden(enabled) { ok ->
+                                if (ok) {
+                                    filesViewModel.refresh()
+                                } else {
+                                    Toast.makeText(
+                                        application,
+                                        R.string.operation_error,
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
+                        },
                         appLockEnabled = appLockEnabled,
                         onAppLockChange = viewModel::setAppLockEnabled,
                         onOpenDrawer = drawerAction,

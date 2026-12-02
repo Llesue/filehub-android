@@ -98,6 +98,11 @@ data class FileEntry(
     val mimeType: String,
     val hasPreview: Boolean,
     val symlinkState: String?,
+    val readable: Boolean = true,
+    val writable: Boolean = true,
+    val canDelete: Boolean = true,
+    val hardlinkCount: Long = 1,
+    val hidden: Boolean = false,
 ) {
     val kind: FileKind by lazy { detectKind(name, mimeType, isDir) }
     val isMarkdown: Boolean
@@ -166,6 +171,8 @@ data class ShareInfo(
     val revoked: Boolean,
     val createdAt: Long,
     val visitCount: Int,
+    val remote: Boolean = false,
+    val upstreamWritable: Boolean = false,
 )
 
 data class ShareCreated(

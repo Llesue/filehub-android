@@ -38,6 +38,17 @@ class AvatarImageTest {
     }
 
     @Test
+    fun avatarUrlCarriesUserIdAndVersion() {
+        val value = profile("profile-a", 7, "alice", 4)
+        assertEquals(
+            "https://example.com/api/v1/me/avatar?u=7&v=4",
+            profileAvatarUrl(value),
+        )
+        assertEquals(null, profileAvatarUrl(value.copy(avatarVersion = 0)))
+        assertEquals(null, profileAvatarUrl(value.copy(avatarVersion = null)))
+    }
+
+    @Test
     fun avatarVersionChangesTheCacheKey() {
         val before = profile("profile-a", 1, "alice", 1)
         val after = profile("profile-a", 1, "alice", 2)

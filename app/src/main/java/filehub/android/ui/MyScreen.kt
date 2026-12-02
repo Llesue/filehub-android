@@ -89,6 +89,8 @@ fun MyScreen(
     onThemeChange: (String) -> Unit,
     language: String,
     onLanguageChange: (String) -> Unit,
+    showHidden: Boolean = false,
+    onShowHiddenChange: (Boolean) -> Unit = {},
     appLockEnabled: Boolean? = null,
     onAppLockChange: (Boolean) -> Unit = {},
     onOpenDrawer: (() -> Unit)? = null,
@@ -99,9 +101,7 @@ fun MyScreen(
 ) {
     val profile = state.active
     val context = LocalContext.current
-    val avatarUrl = profile?.avatarVersion?.takeIf { it > 0 }?.let { version ->
-        "${profile.baseUrl.trimEnd('/')}/api/v1/me/avatar?v=$version"
-    }
+    val avatarUrl = profile?.let(::profileAvatarUrl)
 
     LaunchedEffect(profile?.id) {
         if (profile != null) {
@@ -307,6 +307,8 @@ fun MyScreen(
                     onThemeChange = onThemeChange,
                     language = language,
                     onLanguageChange = onLanguageChange,
+                    showHidden = showHidden,
+                    onShowHiddenChange = onShowHiddenChange,
                 )
             }
             val securityCard: @Composable () -> Unit = {
@@ -709,6 +711,8 @@ private fun AppearanceCard(
     onThemeChange: (String) -> Unit,
     language: String,
     onLanguageChange: (String) -> Unit,
+    showHidden: Boolean,
+    onShowHiddenChange: (Boolean) -> Unit,
 ) {
     var themeMenu by remember { mutableStateOf(false) }
     var languageMenu by remember { mutableStateOf(false) }
@@ -751,6 +755,13 @@ private fun AppearanceCard(
                 }
             }
         }
+        Spacer(Modifier.height(4.dp))
+        AppSwitchRow(
+            label = stringResource(R.string.show_hidden_files),
+            checked = showHidden,
+            onCheckedChange = onShowHiddenChange,
+            description = stringResource(R.string.show_hidden_files_hint),
+        )
     }
 }
 

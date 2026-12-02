@@ -154,6 +154,11 @@ internal data class EntryDto(
     @SerialName("mime_type") val mimeType: String = "",
     @SerialName("has_preview") val hasPreview: Boolean = false,
     @SerialName("symlink_state") val symlinkState: String? = null,
+    val readable: Boolean? = null,
+    val writable: Boolean? = null,
+    @SerialName("can_delete") val canDelete: Boolean? = null,
+    @SerialName("hardlink_count") val hardlinkCount: Long? = null,
+    val hidden: Boolean = false,
 )
 
 @Serializable
@@ -368,7 +373,8 @@ data class JobListDto(val jobs: List<JobDto> = emptyList())
 
 @Serializable
 data class JobAcceptedDto(
-    @SerialName("job_id") val jobId: String = "",
+    /** Null when the server completed synchronously (for example a remote ZIP). */
+    @SerialName("job_id") val jobId: String? = null,
     val status: String = "",
 )
 
@@ -470,6 +476,8 @@ internal data class ShareInfoDto(
     val revoked: Boolean = false,
     @SerialName("created_at") val createdAt: Long = 0,
     @SerialName("visit_count") val visitCount: Int = 0,
+    val remote: Boolean = false,
+    @SerialName("upstream_writable") val upstreamWritable: Boolean = false,
 )
 
 @Serializable
@@ -558,6 +566,12 @@ internal data class PreferencesResponseDto(
 @Serializable
 internal data class PreferencesDto(
     @SerialName("avatar_version") val avatarVersion: Long = 0,
+    @SerialName("show_hidden") val showHidden: Boolean = false,
+)
+
+@Serializable
+internal data class UpdatePreferencesRequest(
+    @SerialName("show_hidden") val showHidden: Boolean,
 )
 
 @Serializable
@@ -669,6 +683,11 @@ class FileHubApi(
                     mimeType = it.mimeType,
                     hasPreview = it.hasPreview,
                     symlinkState = it.symlinkState,
+                    readable = it.readable ?: true,
+                    writable = it.writable ?: true,
+                    canDelete = it.canDelete ?: true,
+                    hardlinkCount = it.hardlinkCount ?: 1,
+                    hidden = it.hidden,
                 )
             },
             nextCursor = response.nextCursor,
@@ -925,6 +944,8 @@ class FileHubApi(
                 revoked = it.revoked,
                 createdAt = it.createdAt,
                 visitCount = it.visitCount,
+                remote = it.remote,
+                upstreamWritable = it.upstreamWritable,
             )
         } to response.nextCursor
     }
@@ -1135,9 +1156,26 @@ class FileHubApi(
         )
     }
 
-    suspend fun avatarVersion(): Long? {
+    suspend fun avatarVersion(): Long? = preferences().avatarVersion
+
+    internal suspend fun preferences(): PreferencesDto {
         val response = getJson("me/preferences", PreferencesResponseDto.serializer())
-        return response.preferences?.avatarVersion
+        return response.preferences ?: PreferencesDto()
+    }
+
+    internal suspend fun updatePreferences(showHidden: Boolean): PreferencesDto {
+        val body = JSON.encodeToString(
+            UpdatePreferencesRequest.serializer(),
+            UpdatePreferencesRequest(showHidden),
+        ).toByteArray(Charsets.UTF_8)
+        val response = requestJson(
+            path = "me/preferences",
+            method = "PATCH",
+            body = body,
+            csrfToken = null,
+            deserializer = PreferencesResponseDto.serializer(),
+        )
+        return response.preferences ?: PreferencesDto()
     }
 
     suspend fun deleteToken(tokenId: Long) {

@@ -25,6 +25,18 @@ Notes collected while building the Android client. Paths are relative to
   `progress`/`total` count items; `bytes_done`/`bytes_total` are optional.
 - Treat a missing job after a server restart as a failure, not as success.
 
+## Directory listing
+
+- `GET /list` entries include `readable`, `writable`, `can_delete` and
+  `hardlink_count` on server 0.2.12+. Missing fields mean the old behaviour
+  (`true`, `true`, `true`, `1`).
+- Server 0.2.14 adds `hidden`. It covers dotfiles and the Windows hidden
+  attribute. The server still filters hidden entries according to the user's
+  `show_hidden` preference before returning the list.
+- `GET /me/preferences` returns `preferences.show_hidden`; `PATCH` the same
+  endpoint with `{ "show_hidden": true }` to update it. Android stores this
+  preference on the server so web and mobile stay in sync.
+
 ## Text
 
 - `GET /file/probe?root&path` returns `is_text`, `reason`, `size`,

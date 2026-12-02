@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import filehub.android.FileHubApplication
 import filehub.android.R
+import filehub.android.core.rethrowIfCancellation
 import filehub.android.data.BrowserStateRepository
 import filehub.android.data.ClientRelease
 import filehub.android.data.ClientUpdateChecker
@@ -239,6 +240,7 @@ class AppViewModel(
             )
                 .onSuccess { _login.value = LoginUiState(success = true) }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     val changing = newPassword != null
                     _login.value = when {
                         error is PasswordChangeRequiredException -> LoginUiState(
@@ -311,6 +313,7 @@ class AppViewModel(
                     _usage.value = UsageUiState(loading = false, usage = settled)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _usage.value = UsageUiState(
                         loading = false,
                         error = error.toUserMessage(application),
@@ -335,7 +338,8 @@ class AppViewModel(
                         repository.updateServerVersion(profile.id, it.version)
                     }
                 }
-                .onFailure {
+                .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _versionError.value = application.getString(R.string.version_check_failed)
                 }
             _serverVersionLoading.value = false
@@ -358,7 +362,8 @@ class AppViewModel(
                     _clientUpdate.value = ClientUpdateUiState(release = release)
                     _versionError.value = null
                 }
-                .onFailure {
+                .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _clientUpdate.update { state ->
                         state.copy(
                             checking = false,
@@ -433,6 +438,17 @@ class AppViewModel(
 
     fun setTheme(value: String) {
         viewModelScope.launch { settingsStore.setTheme(value) }
+    }
+
+    fun setShowHidden(enabled: Boolean, onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            repository.setShowHidden(enabled)
+                .onSuccess { onResult(true) }
+                .onFailure { error ->
+                    error.rethrowIfCancellation()
+                    onResult(false)
+                }
+        }
     }
 
     fun setAppLockEnabled(enabled: Boolean) {

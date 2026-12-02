@@ -356,6 +356,8 @@ private fun DeleteItemRow(item: DeleteItemDto) {
 fun ShareCreateDialog(
     entryName: String,
     collection: Boolean = false,
+    remote: Boolean = false,
+    readOnlyLocked: Boolean = false,
     loading: Boolean,
     error: String?,
     onDismiss: () -> Unit,
@@ -372,6 +374,13 @@ fun ShareCreateDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 FileNameText(entryName, style = MaterialTheme.typography.bodyMedium)
+                if (remote) {
+                    Text(
+                        text = stringResource(R.string.share_remote_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (!collection) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -379,7 +388,18 @@ fun ShareCreateDialog(
                             modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                        AppSwitch(checked = readOnly, onCheckedChange = { readOnly = it })
+                        AppSwitch(
+                            checked = readOnly,
+                            onCheckedChange = { readOnly = it },
+                            enabled = !readOnlyLocked,
+                        )
+                    }
+                    if (readOnlyLocked) {
+                        Text(
+                            text = stringResource(R.string.share_remote_read_only_locked),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 OutlinedTextField(
@@ -463,6 +483,7 @@ fun PreviewDialog(
     pdfFullWidth: Boolean = false,
     tabletMode: Boolean = false,
     encoding: String?,
+    markdownImages: MarkdownImageContext? = null,
     playerFactory: () -> ExoPlayer?,
     onPageChanged: (FileEntry) -> Unit,
     onLongPress: () -> Unit,
@@ -470,7 +491,7 @@ fun PreviewDialog(
     onReloadEncoding: (String?) -> Unit,
     onRetryText: () -> Unit,
     onDownload: () -> Unit,
-    onShare: () -> Unit,
+    onShare: (() -> Unit)?,
     onDetails: () -> Unit,
     canDelete: Boolean = false,
     onDelete: () -> Unit = {},
@@ -737,6 +758,7 @@ fun PreviewDialog(
                         loading = loading,
                         error = error,
                         encoding = encoding,
+                        markdownImages = markdownImages,
                         onReloadEncoding = onReloadEncoding,
                         onRetry = onRetryText,
                         onEdit = onEdit,
@@ -1428,17 +1450,31 @@ fun MarkdownPreview(
     textColor: Color,
     linkColor: Color,
     modifier: Modifier = Modifier,
+    images: MarkdownImageContext? = null,
     onScroll: ((scrollY: Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
     val outline = MaterialTheme.colorScheme.outline
+    val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+    val maxImageWidth = with(density) {
+        (screenWidth.dp - 32.dp).roundToPx().coerceAtLeast(1)
+    }
     val codeTypeface = remember(context) {
         androidx.core.content.res.ResourcesCompat.getFont(context, R.font.jetbrains_mono)
             ?: android.graphics.Typeface.MONOSPACE
     }
-    val markwon = remember(context, textColor, linkColor, surfaceVariant, outline, codeTypeface) {
+    val markwon = remember(
+        context,
+        textColor,
+        linkColor,
+        surfaceVariant,
+        outline,
+        codeTypeface,
+        images,
+        maxImageWidth,
+    ) {
         val codeBackground = surfaceVariant.copy(alpha = 0.55f).toArgb()
         val border = outline.copy(alpha = 0.6f).toArgb()
         val bodyText = textColor.toArgb()
@@ -1482,22 +1518,45 @@ fun MarkdownPreview(
             .usePlugin(io.noties.markwon.ext.tasklist.TaskListPlugin.create(context))
             .usePlugin(io.noties.markwon.ext.strikethrough.StrikethroughPlugin.create())
             .usePlugin(io.noties.markwon.linkify.LinkifyPlugin.create())
+            .apply {
+                if (images != null) {
+                    usePlugin(markdownImagesPlugin(images))
+                    usePlugin(MarkdownImagePlugin(images, maxImageWidth))
+                }
+            }
             .build()
     }
     val padding = with(density) { 16.dp.roundToPx() }
     val currentOnScroll = androidx.compose.runtime.rememberUpdatedState(onScroll)
     AndroidView(
         factory = { ctx ->
-            val textView = TextView(ctx).apply {
+            val textView = object : androidx.appcompat.widget.AppCompatTextView(ctx) {
+                override fun invalidateDrawable(who: android.graphics.drawable.Drawable) {
+                    super.invalidateDrawable(who)
+                    // Markwon resolves image bounds during draw, after the line
+                    // was measured with the intrinsic screenshot size. Relayout
+                    // once so a tall image does not leave a giant blank line
+                    // between the text and the image.
+                    if (who is io.noties.markwon.image.AsyncDrawable && who.hasResult()) {
+                        requestLayout()
+                    }
+                }
+            }.apply {
                 setTextColor(textColor.toArgb())
                 setLinkTextColor(linkColor.toArgb())
                 textSize = 15f
                 setLetterSpacing(0f)
-                setLineSpacing(0f, 1.533f)
+                // 1.533x line spacing also multiplies image line heights, which
+                // leaves hundreds of pixels of blank space above tall images.
+                // Add a small fixed leading instead so text stays readable and
+                // images keep their exact measured height.
+                setLineSpacing(6f * ctx.resources.displayMetrics.density, 1f)
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 setPadding(padding, padding, padding, padding)
                 movementMethod = android.text.method.LinkMovementMethod.getInstance()
-                setTextIsSelectable(true)
+                // Selectable text inside a ScrollView swallows vertical drags
+                // on some OEM builds, which traps long Markdown documents.
+                setTextIsSelectable(false)
             }
             android.widget.ScrollView(ctx).apply {
                 isFillViewport = true

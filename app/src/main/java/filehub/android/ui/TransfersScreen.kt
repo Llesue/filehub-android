@@ -333,7 +333,8 @@ private fun TransferTableRow(
                     )
                     Text(
                         text = statusLabel(item.status) + " · " +
-                            Formatter.formatShortFileSize(context, item.size),
+                            Formatter.formatShortFileSize(context, item.size) +
+                            speedSuffix(context, item),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (item.status == TransferStatus.FAILED) {
                             MaterialTheme.colorScheme.error
@@ -411,6 +412,12 @@ private fun TransferDetailPanel(
                 stringResource(R.string.transfer_size),
                 Formatter.formatShortFileSize(context, item.size),
             )
+            if (item.status == TransferStatus.RUNNING && item.bytesPerSec > 0) {
+                TransferFact(
+                    stringResource(R.string.transfer_speed_label),
+                    Formatter.formatShortFileSize(context, item.bytesPerSec) + "/s",
+                )
+            }
             item.localFile?.takeIf { it.isNotBlank() }?.let {
                 TransferFact(stringResource(R.string.transfer_local_path), it)
             }
@@ -419,6 +426,13 @@ private fun TransferDetailPanel(
             LinearProgressIndicator(
                 progress = { item.progress },
                 modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        item.errorCode?.takeIf { it.isNotBlank() }?.let { code ->
+            Text(
+                text = stringResource(R.string.transfer_error_code, code),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         item.error?.let { error ->
@@ -503,7 +517,8 @@ private fun TransferCard(
                     )
                     Text(
                         text = statusLabel(item.status) +
-                            " · " + Formatter.formatShortFileSize(context, item.size),
+                            " · " + Formatter.formatShortFileSize(context, item.size) +
+                            speedSuffix(context, item),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (item.status == TransferStatus.FAILED) {
                             MaterialTheme.colorScheme.error
@@ -560,6 +575,14 @@ private fun TransferCard(
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
+            item.errorCode?.takeIf { it.isNotBlank() }?.let { code ->
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = stringResource(R.string.transfer_error_code, code),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             item.error?.let { error ->
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -573,6 +596,17 @@ private fun TransferCard(
         }
     }
 }
+
+@Composable
+private fun speedSuffix(context: android.content.Context, item: TransferItem): String =
+    if (item.status == TransferStatus.RUNNING && item.bytesPerSec > 0) {
+        " · " + stringResource(
+            R.string.transfer_speed,
+            Formatter.formatShortFileSize(context, item.bytesPerSec),
+        )
+    } else {
+        ""
+    }
 
 @Composable
 private fun statusLabel(status: TransferStatus): String = when (status) {

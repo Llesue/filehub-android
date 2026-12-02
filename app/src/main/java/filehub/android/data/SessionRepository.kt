@@ -2,6 +2,7 @@ package filehub.android.data
 
 import android.content.Context
 import filehub.android.R
+import filehub.android.core.rethrowIfCancellation
 import filehub.android.core.model.Branding
 import filehub.android.core.model.FileRoot
 import filehub.android.core.model.ServerProfile
@@ -38,6 +39,7 @@ data class SessionState(
     val rootsLoading: Boolean = false,
     val authExpiredProfiles: Set<String> = emptySet(),
     val error: String? = null,
+    val showHidden: Boolean = false,
 ) {
     val needsLogin: Boolean get() = active?.id in authExpiredProfiles
 }
@@ -149,6 +151,7 @@ class SessionRepository(
                 } catch (error: PasswordChangeRequiredException) {
                     throw error
                 } catch (error: Throwable) {
+                    error.rethrowIfCancellation()
                     lastError = error
                 }
             }
@@ -174,6 +177,9 @@ class SessionRepository(
             }
             val encrypted = vault.encrypt(login.token)
             store.saveToken(profile.id, encrypted)
+            val showHidden = runCatching {
+                FileHubApi(profile.baseUrl, login.token, probeClient).preferences().showHidden
+            }.onFailure { it.rethrowIfCancellation() }.getOrDefault(false)
 
             val profiles = _state.value.profiles
                 .filterNot {
@@ -192,10 +198,11 @@ class SessionRepository(
                     rootsLoading = false,
                     authExpiredProfiles = it.authExpiredProfiles - profile.id,
                     error = null,
+                    showHidden = showHidden,
                 )
             }
             profile
-        }
+        }.onFailure { it.rethrowIfCancellation() }
 
     /**
      * Switches the active server immediately, without waiting for a probe.
@@ -266,11 +273,17 @@ class SessionRepository(
                 lastError = error
                 null
             } catch (error: Throwable) {
+                error.rethrowIfCancellation()
                 lastError = error
                 null
             }
             if (roots != null) {
-                val serverVersion = runCatching { api.version().version }.getOrNull()
+                val serverVersion = runCatching { api.version().version }
+                    .onFailure { it.rethrowIfCancellation() }
+                    .getOrNull()
+                val showHidden = runCatching { api.preferences().showHidden }
+                    .onFailure { it.rethrowIfCancellation() }
+                    .getOrNull()
                 val updated = profile.copy(
                     baseUrl = address,
                     addresses = addresses,
@@ -289,6 +302,7 @@ class SessionRepository(
                         rootsLoading = false,
                         authExpiredProfiles = it.authExpiredProfiles - profile.id,
                         error = null,
+                        showHidden = showHidden ?: it.showHidden,
                     )
                 }
                 _connection.value = ServerConnection(
@@ -305,7 +319,7 @@ class SessionRepository(
         )
         _state.update { it.copy(error = message) }
         throw lastError ?: IllegalStateException(message)
-    }
+    }.onFailure { it.rethrowIfCancellation() }
 
     fun clearConnection() {
         _connection.value = null
@@ -387,7 +401,8 @@ class SessionRepository(
                 clearAuthExpired(profile.id)
             } catch (error: FileHubApiException) {
                 if (error.statusCode == 401) markAuthExpired(profile.id)
-            } catch (_: Throwable) {
+            } catch (error: Throwable) {
+                error.rethrowIfCancellation()
                 // Offline or unreachable: keep the last known state.
             }
         }
@@ -453,7 +468,7 @@ class SessionRepository(
         }
         if (_state.value.active?.id == profileId) refreshRoots(updated)
         updated
-    }
+    }.onFailure { it.rethrowIfCancellation() }
 
     suspend fun refreshRoots() {
         ensureLoaded()
@@ -516,6 +531,7 @@ class SessionRepository(
                 rootsLoading = false,
                 authExpiredProfiles = it.authExpiredProfiles - profile.id,
                 error = null,
+                showHidden = reachable.showHidden ?: it.showHidden,
             )
         }
     }
@@ -530,6 +546,7 @@ class SessionRepository(
         val working: WorkingAddress?,
         val branding: Branding?,
         val avatarVersion: Long?,
+        val showHidden: Boolean?,
         val unauthorized: Boolean,
         val error: Throwable?,
     )
@@ -540,22 +557,33 @@ class SessionRepository(
         for (address in normalizedAddresses(profile)) {
             val api = FileHubApi(address, token, probeClient)
             val roots = runCatching { api.rootsWithRemoteInfo() }.getOrElse { error ->
+                error.rethrowIfCancellation()
                 lastError = error
                 if (error is FileHubApiException && error.statusCode == 401) unauthorized = true
                 null
             } ?: continue
-            val branding = runCatching { api.branding() }.getOrNull()?.let { Branding(it.name, it.iconUrl) }
-            val avatarVersion = runCatching { api.avatarVersion() }.getOrNull()
-            val serverVersion = runCatching { api.version().version }.getOrNull()
+            val branding = runCatching { api.branding() }
+                .onFailure { it.rethrowIfCancellation() }
+                .getOrNull()
+                ?.let { Branding(it.name, it.iconUrl) }
+            val preferences = runCatching { api.preferences() }
+                .onFailure { it.rethrowIfCancellation() }
+                .getOrNull()
+            val avatarVersion = preferences?.avatarVersion
+            val showHidden = preferences?.showHidden
+            val serverVersion = runCatching { api.version().version }
+                .onFailure { it.rethrowIfCancellation() }
+                .getOrNull()
             return ProbeResult(
                 working = WorkingAddress(address, roots, serverVersion),
                 branding = branding,
                 avatarVersion = avatarVersion,
+                showHidden = showHidden,
                 unauthorized = false,
                 error = null,
             )
         }
-        return ProbeResult(null, null, null, unauthorized, lastError)
+        return ProbeResult(null, null, null, null, unauthorized, lastError)
     }
 
     private fun normalizedAddresses(profile: ServerProfile): List<String> =
@@ -576,6 +604,7 @@ class SessionRepository(
         val token = store.readToken(active.id)?.let(vault::decrypt)
         if (token != null) {
             runCatching { FileHubApi(active.baseUrl, token).deleteToken(active.tokenId) }
+                .onFailure { it.rethrowIfCancellation() }
         }
         store.removeToken(active.id)
 
@@ -595,6 +624,7 @@ class SessionRepository(
                 roots = emptyList(),
                 authExpiredProfiles = it.authExpiredProfiles - active.id,
                 error = null,
+                showHidden = false,
             )
         }
     }
@@ -629,7 +659,9 @@ class SessionRepository(
         ensureLoaded()
         for (address in normalizedAddresses(profile)) {
             val api = FileHubApi(address, token, probeClient)
-            val reachable = runCatching { api.roots() }.isSuccess
+            val reachable = runCatching { api.roots() }
+                .onFailure { it.rethrowIfCancellation() }
+                .isSuccess
             if (!reachable) continue
             if (address != profile.baseUrl) {
                 val updated = profile.copy(baseUrl = address)
@@ -649,6 +681,17 @@ class SessionRepository(
         return null
     }
 
+    suspend fun setShowHidden(enabled: Boolean): Result<Unit> = runCatching {
+        ensureLoaded()
+        val active = _state.value.active ?: error(context.getString(R.string.server_missing))
+        val token = store.readToken(active.id)?.let(vault::decrypt)
+            ?: error(context.getString(R.string.error_unauthorized))
+        FileHubApi(active.baseUrl, token, probeClient).updatePreferences(enabled)
+        _state.update {
+            if (it.active?.id == active.id) it.copy(showHidden = enabled) else it
+        }
+    }.onFailure { it.rethrowIfCancellation() }
+
     suspend fun tokenFor(profile: ServerProfile): String? =
         store.readToken(profile.id)?.let(vault::decrypt)
 }
@@ -662,6 +705,18 @@ fun Throwable.toUserMessage(context: Context): String = when (this) {
         "INVALID_URL" -> context.getString(R.string.error_invalid_url)
         "INVALID_RESPONSE" -> context.getString(R.string.error_invalid_response)
         "REMOTE_OFFLINE" -> context.getString(R.string.error_remote_offline)
+        "REMOTE_TIMEOUT" -> context.getString(R.string.error_remote_timeout)
+        "UPSTREAM_OFFLINE" -> context.getString(R.string.error_upstream_offline)
+        "CHAIN_SHARING_DISABLED" -> context.getString(R.string.error_chain_sharing_disabled)
+        "CHAIN_DEPTH_EXCEEDED" -> context.getString(R.string.error_chain_depth_exceeded)
+        "CHAIN_LOOP" -> context.getString(R.string.error_chain_loop)
+        "REMOTE_ROOT_UNSUPPORTED" -> context.getString(R.string.error_remote_root_unsupported)
+        "PERMISSION_DENIED" -> context.getString(R.string.error_permission_denied)
+        "GRANT_REVOKED" -> context.getString(R.string.error_grant_revoked)
+        "TOKEN_REVOKED" -> context.getString(R.string.error_token_revoked)
+        "TOKEN_EXPIRED" -> context.getString(R.string.error_token_expired)
+        "QUOTA_EXCEEDED" -> context.getString(R.string.error_quota_exceeded)
+        "ENTRY_LIMIT_EXCEEDED" -> context.getString(R.string.error_entry_limit_exceeded)
         "REMOTE_TOKEN_INVALID", "REMOTE_GRANT_REVOKED" -> context.getString(R.string.sync_remote_auth)
         "NOT_FOUND" -> context.getString(R.string.error_not_found)
         "FORBIDDEN" -> context.getString(R.string.error_forbidden)

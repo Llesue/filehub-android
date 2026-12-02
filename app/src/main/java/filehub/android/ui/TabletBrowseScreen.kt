@@ -347,11 +347,7 @@ private fun TabletTopBar(
                         Text(stringResource(R.string.transfer_upload_action))
                     }
                 }
-                val avatarUrl = active?.let { profile ->
-                    profile.avatarVersion?.takeIf { it > 0 }?.let { version ->
-                        "${profile.baseUrl.trimEnd('/')}/api/v1/me/avatar?v=$version"
-                    }
-                }
+                val avatarUrl = active?.let(::profileAvatarUrl)
                 Surface(
                     modifier = Modifier
                         .size(32.dp)

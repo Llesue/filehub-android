@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import filehub.android.FileHubApplication
 import filehub.android.R
+import filehub.android.core.rethrowIfCancellation
 import filehub.android.core.model.ShareCreated
 import filehub.android.core.model.ShareInfo
 import filehub.android.data.SessionRepository
@@ -70,6 +71,7 @@ class ShareViewModel(
                     )
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.value = _state.value.copy(
                         loading = false,
                         error = error.toUserMessage(application),
@@ -93,6 +95,7 @@ class ShareViewModel(
                     )
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.value = _state.value.copy(
                         loading = false,
                         error = error.toUserMessage(application),
@@ -110,6 +113,7 @@ class ShareViewModel(
                     _state.value = _state.value.copy(actionLink = absolute, actionError = null)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.value = _state.value.copy(actionError = error.toUserMessage(application))
                 }
         }
@@ -175,6 +179,7 @@ class ShareViewModel(
                     )
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.value = _state.value.copy(actionError = error.toUserMessage(application))
                 }
         }
@@ -193,6 +198,7 @@ class ShareViewModel(
                     _state.value = _state.value.copy(actionError = null)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.value = _state.value.copy(actionError = error.toUserMessage(application))
                 }
         }
@@ -204,6 +210,7 @@ class ShareViewModel(
             runCatching { shareRepository.revoke(profile, share.id) }
                 .onSuccess { load() }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.value = _state.value.copy(actionError = error.toUserMessage(application))
                 }
         }
@@ -245,6 +252,7 @@ class ShareViewModel(
                     )
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.value = _state.value.copy(
                         cardLoading = false,
                         actionError = error.toUserMessage(application),
@@ -281,6 +289,7 @@ class ShareViewModel(
                     )
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     val alreadyGone = error is filehub.android.data.api.FileHubApiException &&
                         error.statusCode == 404
                     if (alreadyGone) {

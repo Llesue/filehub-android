@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import filehub.android.FileHubApplication
 import filehub.android.R
+import filehub.android.core.rethrowIfCancellation
 import filehub.android.core.model.FileEntry
 import filehub.android.core.model.FileRoot
 import filehub.android.core.model.FileSort
@@ -63,6 +64,9 @@ class DirectoryPickerViewModel(
 
     private var loadJob: Job? = null
 
+    /** Invalidates in-flight list requests when the root or path changes. */
+    private var generation = 0
+
     fun open(
         roots: List<FileRoot>,
         initialRootId: Long?,
@@ -86,6 +90,7 @@ class DirectoryPickerViewModel(
             rootOnline = root.online,
             path = path,
             loading = true,
+            loadingMore = false,
             mode = mode,
             excludeRootId = excludeRootId,
             excludePaths = excludePaths.map(::normalize).filter { it.isNotEmpty() },
@@ -115,6 +120,7 @@ class DirectoryPickerViewModel(
                 directories = emptyList(),
                 nextCursor = null,
                 loading = true,
+                loadingMore = false,
                 error = null,
                 missingPath = null,
             )
@@ -141,6 +147,7 @@ class DirectoryPickerViewModel(
                 directories = emptyList(),
                 nextCursor = null,
                 loading = true,
+                loadingMore = false,
                 error = null,
                 missingPath = null,
             )
@@ -171,7 +178,9 @@ class DirectoryPickerViewModel(
         val current = _state.value
         val rootId = current.rootId ?: return
         loadJob?.cancel()
-        _state.update { it.copy(loading = true, error = null, missingPath = null) }
+        _state.update {
+            it.copy(loading = true, loadingMore = false, error = null, missingPath = null)
+        }
         load(rootId, current.path)
     }
 
@@ -181,6 +190,8 @@ class DirectoryPickerViewModel(
         val cursor = current.nextCursor ?: return
         if (current.loading || current.loadingMore) return
         val profile = sessionRepository.state.value.active ?: return
+        val requestedPath = current.path
+        val requestGeneration = generation
         _state.update { it.copy(loadingMore = true) }
         viewModelScope.launch {
             runCatching {
@@ -195,6 +206,13 @@ class DirectoryPickerViewModel(
                     includeSizes = false,
                 )
             }.onSuccess { listing ->
+                if (
+                    requestGeneration != generation ||
+                    _state.value.rootId != rootId ||
+                    _state.value.path != requestedPath
+                ) {
+                    return@onSuccess
+                }
                 _state.update {
                     it.copy(
                         directories = mergeDirectories(it.directories, listing.entries),
@@ -203,6 +221,14 @@ class DirectoryPickerViewModel(
                     )
                 }
             }.onFailure { error ->
+                error.rethrowIfCancellation()
+                if (
+                    requestGeneration != generation ||
+                    _state.value.rootId != rootId ||
+                    _state.value.path != requestedPath
+                ) {
+                    return@onFailure
+                }
                 _state.update {
                     it.copy(loadingMore = false, error = error.toUserMessage(application))
                 }
@@ -228,6 +254,7 @@ class DirectoryPickerViewModel(
                     navigate(path)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update { it.copy(error = error.toUserMessage(application)) }
                 }
         }
@@ -275,6 +302,7 @@ class DirectoryPickerViewModel(
                     }
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     val missing = isMissingPath(error)
                     _state.update {
                         it.copy(
@@ -315,6 +343,7 @@ class DirectoryPickerViewModel(
                     }
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.update {
                         it.copy(creating = false, error = error.toUserMessage(application))
                     }
@@ -337,6 +366,7 @@ class DirectoryPickerViewModel(
             return
         }
         val requested = path
+        val requestGeneration = ++generation
         loadJob = viewModelScope.launch {
             runCatching {
                 filesRepository.list(
@@ -350,7 +380,9 @@ class DirectoryPickerViewModel(
                     includeSizes = false,
                 )
             }.onSuccess { listing ->
-                if (_state.value.rootId != rootId) return@onSuccess
+                if (requestGeneration != generation || _state.value.rootId != rootId) {
+                    return@onSuccess
+                }
                 _state.update {
                     it.copy(
                         path = requested,
@@ -363,7 +395,10 @@ class DirectoryPickerViewModel(
                     )
                 }
             }.onFailure { error ->
-                if (_state.value.rootId != rootId) return@onFailure
+                if (requestGeneration != generation || _state.value.rootId != rootId) {
+                    return@onFailure
+                }
+                error.rethrowIfCancellation()
                 val missing = isMissingPath(error)
                 _state.update {
                     it.copy(

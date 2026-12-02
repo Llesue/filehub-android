@@ -344,7 +344,8 @@ fun ColumnBrowserScreen(
                 session = files.previewSession,
                 onClose = filesViewModel::closePreview,
                 onSaved = filesViewModel::refresh,
-                allowEditing = hasHardwareKeyboard(),
+                allowEditing = textEntry.writable && !files.readOnly && hasHardwareKeyboard(),
+                markdownImages = filesViewModel.markdownImageContext(textEntry, path),
             )
         } else {
             DocumentLoading(
@@ -616,11 +617,7 @@ private fun LandscapeServerHeader(
         )
         onOpenMy?.let { openMy ->
             Spacer(Modifier.width(10.dp))
-            val avatarUrl = profile?.let { active ->
-                active.avatarVersion?.takeIf { it > 0 }?.let { version ->
-                    "${active.baseUrl.trimEnd('/')}/api/v1/me/avatar?v=$version"
-                }
-            }
+            val avatarUrl = profile?.let(::profileAvatarUrl)
             Surface(
                 modifier = Modifier
                     .size(32.dp)
@@ -898,6 +895,7 @@ private fun FolderColumn(
                 selected = folder.name == selectedName,
                 enabled = enabled,
                 onClick = { onSelect(folder) },
+                dimmed = folder.hidden,
                 leading = {
                     Icon(
                         painter = painterResource(R.drawable.ic_file_folder),

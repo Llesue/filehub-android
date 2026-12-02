@@ -1,5 +1,6 @@
 package filehub.android.data.playback
 
+import filehub.android.core.rethrowIfCancellation
 import android.content.ComponentName
 import android.content.Context
 import androidx.core.content.ContextCompat
@@ -231,6 +232,7 @@ class AudioPlayerController(
                         action?.invoke(current)
                     }
                     .onFailure { error ->
+                        error.rethrowIfCancellation()
                         controllerFuture = null
                         _state.update {
                             it.copy(error = error.message, loading = false)

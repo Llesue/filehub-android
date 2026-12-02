@@ -9,6 +9,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.Job
 import filehub.android.FileHubApplication
 import filehub.android.R
+import filehub.android.core.rethrowIfCancellation
 import filehub.android.data.api.FileHubApiException
 import filehub.android.data.api.TextFileDto
 import filehub.android.data.toUserMessage
@@ -128,6 +129,7 @@ class TextEditorViewModel(
                     if (gen == generation) applyText(text)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     if (gen != generation) return@onFailure
                     _state.update {
                         it.copy(

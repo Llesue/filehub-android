@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import filehub.android.FileHubApplication
 import filehub.android.R
+import filehub.android.core.rethrowIfCancellation
 import filehub.android.core.model.FileRoot
 import filehub.android.core.model.ServerProfile
 import androidx.work.WorkManager
@@ -140,6 +141,7 @@ class FolderSyncViewModel(
                     repository.syncNow(id)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.value = _state.value.copy(
                         error = error.message
                             ?: application.getString(R.string.folder_sync_conflict_delete_failed),

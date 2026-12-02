@@ -1,5 +1,6 @@
 package filehub.android.ui
 
+import filehub.android.core.rethrowIfCancellation
 import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -72,6 +73,7 @@ class PublicShareViewModel(
                     load(_state.value.path)
                 }
                 .onFailure { error ->
+                    error.rethrowIfCancellation()
                     _state.value = _state.value.copy(
                         loading = false,
                         error = error.toUserMessage(application),

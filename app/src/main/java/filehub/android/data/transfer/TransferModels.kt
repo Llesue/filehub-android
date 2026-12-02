@@ -34,6 +34,8 @@ data class TransferItem(
     val bytesDone: Long = 0,
     val status: TransferStatus = TransferStatus.QUEUED,
     val error: String? = null,
+    val errorCode: String? = null,
+    val bytesPerSec: Long = 0,
     val uploadId: String? = null,
     val chunkSize: Long = 0,
     val localFile: String? = null,

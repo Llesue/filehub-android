@@ -95,7 +95,14 @@ class TransferRepository(
 
     suspend fun retry(item: TransferItem) {
         store.update(item.id) {
-            it.copy(status = TransferStatus.QUEUED, error = null, bytesDone = 0, updatedAt = now())
+            it.copy(
+                status = TransferStatus.QUEUED,
+                error = null,
+                errorCode = null,
+                bytesPerSec = 0,
+                bytesDone = 0,
+                updatedAt = now(),
+            )
         }
         enqueue(item)
     }

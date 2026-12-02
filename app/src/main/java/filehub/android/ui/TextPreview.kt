@@ -80,11 +80,12 @@ fun TextPreviewScaffold(
     loading: Boolean,
     error: String?,
     encoding: String?,
+    markdownImages: MarkdownImageContext? = null,
     onReloadEncoding: (String?) -> Unit,
     onRetry: () -> Unit,
     onEdit: (() -> Unit)?,
     onDownload: () -> Unit,
-    onShare: () -> Unit,
+    onShare: (() -> Unit)?,
     onDetails: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -132,13 +133,15 @@ fun TextPreviewScaffold(
                     )
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.preview_share)) },
-                        onClick = {
-                            menuOpen = false
-                            onShare()
-                        },
-                    )
+                    if (onShare != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.preview_share)) },
+                            onClick = {
+                                menuOpen = false
+                                onShare()
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.preview_details)) },
                         onClick = {
@@ -245,6 +248,7 @@ fun TextPreviewScaffold(
                             textColor = palette.text,
                             linkColor = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.fillMaxSize(),
+                            images = markdownImages,
                         )
                         code -> CodePreviewBlock(
                             content = text.content,

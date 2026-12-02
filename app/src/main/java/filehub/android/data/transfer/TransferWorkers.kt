@@ -76,84 +76,67 @@ class UploadWorker(
         }
 
         val (profile, token) = app.container.profileAndToken(item.profileId)
-            ?: return fail(store, id, applicationContext.getString(R.string.error_unauthorized), retry = false)
+            ?: return fail(
+                store,
+                id,
+                applicationContext.getString(R.string.error_unauthorized),
+                retry = false,
+                code = "UNAUTHORIZED",
+            )
         val api = FileHubApi(profile.baseUrl, token)
 
+        val speedStartedAt = System.currentTimeMillis()
+        val speedStartBytes = item.bytesDone
         return try {
-            var uploadId = item.uploadId
-            var chunkSize = item.chunkSize.takeIf { it > 0 } ?: TransferRepository.UPLOAD_CHUNK_BYTES
-            var recreated = false
-
-            if (uploadId != null) {
-                val status = runCatching { api.uploadStatus(uploadId) }.getOrNull()
-                if (status == null) {
-                    uploadId = null
-                } else {
-                    chunkSize = status.chunkSize.takeIf { it > 0 } ?: chunkSize
-                }
-            }
-            if (uploadId == null) {
-                val created = api.createUpload(
+            val transport = UploadTransportFactory.create(api)
+            val result = transport.upload(
+                UploadRequest(
                     rootId = item.rootId,
                     path = item.remoteDir,
                     filename = item.name,
                     totalSize = item.size,
-                    chunkSize = chunkSize,
                     mtime = item.mtime.takeIf { it > 0 },
-                )
-                uploadId = created.uploadId
-                chunkSize = created.chunkSize
-                store.update(id) { it.copy(uploadId = uploadId, chunkSize = chunkSize, updatedAt = now()) }
-            }
-
-            val chunks = if (item.size == 0L) 0 else ((item.size + chunkSize - 1) / chunkSize).toInt()
-            var received = runCatching { api.uploadStatus(uploadId!!).receivedChunks }.getOrDefault(emptyList()).toSet()
-            var bytesDone = min(item.size, received.size.toLong() * chunkSize)
-
-            for (index in 0 until chunks) {
-                if (isStopped) return Result.success()
-                if (index in received) continue
-                val offset = index * chunkSize
-                val length = min(chunkSize, item.size - offset)
-                val data = readChunk(item.localUri, offset, length)
-                try {
-                    api.uploadChunk(uploadId!!, index, data)
-                } catch (error: FileHubApiException) {
-                    if (error.statusCode == 404 && !recreated) {
-                        recreated = true
-                        uploadId = null
-                        val created = api.createUpload(
-                            rootId = item.rootId,
-                            path = item.remoteDir,
-                            filename = item.name,
-                            totalSize = item.size,
-                            chunkSize = chunkSize,
-                            mtime = item.mtime.takeIf { it > 0 },
+                    existingUploadId = item.uploadId,
+                    preferredChunkSize = item.chunkSize.takeIf { it > 0 },
+                    readChunk = { offset, length ->
+                        readChunk(item.localUri, offset, length)
+                    },
+                    shouldStop = { isStopped },
+                    onSession = { session ->
+                        store.update(id) {
+                            it.copy(
+                                uploadId = session.uploadId,
+                                chunkSize = session.chunkSize,
+                                updatedAt = now(),
+                            )
+                        }
+                    },
+                    onProgress = { bytesDone ->
+                        val elapsed = (System.currentTimeMillis() - speedStartedAt).coerceAtLeast(1)
+                        val speed = ((bytesDone - speedStartBytes).coerceAtLeast(0) * 1000) / elapsed
+                        store.update(id) {
+                            it.copy(
+                                bytesDone = bytesDone,
+                                bytesPerSec = speed,
+                                updatedAt = now(),
+                            )
+                        }
+                        TransferNotifications.updateProgress(
+                            applicationContext,
+                            item.copy(bytesDone = bytesDone),
                         )
-                        uploadId = created.uploadId
-                        chunkSize = created.chunkSize
-                        received = emptySet()
-                        bytesDone = 0
-                        store.update(id) { it.copy(uploadId = uploadId, chunkSize = chunkSize, bytesDone = 0) }
-                        api.uploadChunk(uploadId!!, index, data)
-                    } else {
-                        throw error
-                    }
-                }
-                received = received + index
-                bytesDone = min(item.size, received.size.toLong() * chunkSize)
-                store.update(id) { it.copy(bytesDone = bytesDone, updatedAt = now()) }
-                TransferNotifications.updateProgress(applicationContext, item.copy(bytesDone = bytesDone))
-                setProgress(workDataOf("bytesDone" to bytesDone, "size" to item.size))
-            }
-
-            val complete = api.completeUpload(uploadId!!)
+                        setProgress(workDataOf("bytesDone" to bytesDone, "size" to item.size))
+                    },
+                ),
+            )
             store.update(id) {
                 it.copy(
                     status = TransferStatus.COMPLETED,
                     bytesDone = it.size,
-                    remotePath = complete.path.ifEmpty { it.remotePath },
+                    remotePath = result.path.ifEmpty { it.remotePath },
                     error = null,
+                    errorCode = null,
+                    bytesPerSec = 0,
                     updatedAt = now(),
                 )
             }
@@ -166,7 +149,7 @@ class UploadWorker(
             throw error
         } catch (error: FileHubApiException) {
             val retry = error.code == "NETWORK_ERROR" || error.statusCode == 0
-            fail(store, id, error.toUserMessage(applicationContext), retry)
+            fail(store, id, error.toUserMessage(applicationContext), retry, error.code)
         } catch (error: Exception) {
             fail(store, id, error.toUserMessage(applicationContext), retry = false)
         }
@@ -207,11 +190,14 @@ class UploadWorker(
         id: String,
         message: String,
         retry: Boolean,
+        code: String? = null,
     ): Result {
         store.update(id) {
             it.copy(
                 status = if (retry) TransferStatus.QUEUED else TransferStatus.FAILED,
                 error = message,
+                errorCode = code,
+                bytesPerSec = 0,
                 updatedAt = now(),
             )
         }
@@ -265,9 +251,21 @@ class DownloadWorker(
         }
 
         val (_, token) = app.container.profileAndToken(item.profileId)
-            ?: return fail(store, id, applicationContext.getString(R.string.error_unauthorized), retry = false)
+            ?: return fail(
+                store,
+                id,
+                applicationContext.getString(R.string.error_unauthorized),
+                retry = false,
+                code = "UNAUTHORIZED",
+            )
         val base = item.baseUrl.toHttpUrlOrNull()
-            ?: return fail(store, id, applicationContext.getString(R.string.error_invalid_url), retry = false)
+            ?: return fail(
+                store,
+                id,
+                applicationContext.getString(R.string.error_invalid_url),
+                retry = false,
+                code = "INVALID_URL",
+            )
         val url = base.newBuilder()
             .addPathSegments("api/v1/download")
             .addQueryParameter("root", item.rootId.toString())
@@ -277,6 +275,8 @@ class DownloadWorker(
         val dir = File(applicationContext.cacheDir, "downloads").apply { mkdirs() }
         val part = File(dir, "${item.id}.part")
         var done = part.length()
+        val speedStartedAt = System.currentTimeMillis()
+        val speedStartBytes = done
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
@@ -298,10 +298,22 @@ class DownloadWorker(
                 if (response.code == 416) {
                     part.delete()
                     done = 0
-                    return fail(store, id, applicationContext.getString(R.string.transfer_error_resume_expired), retry = true)
+                    return fail(
+                        store,
+                        id,
+                        applicationContext.getString(R.string.transfer_error_resume_expired),
+                        retry = true,
+                        code = "RANGE_NOT_SATISFIABLE",
+                    )
                 }
                 if (!response.isSuccessful) {
-                    return fail(store, id, "HTTP ${response.code}", retry = response.code >= 500)
+                    return fail(
+                        store,
+                        id,
+                        "HTTP ${response.code}",
+                        retry = response.code >= 500,
+                        code = "HTTP_${response.code}",
+                    )
                 }
                 val body = response.body
                 if (response.code == 200) done = 0
@@ -319,14 +331,19 @@ class DownloadWorker(
                             done += read
                             if (System.currentTimeMillis() - lastNotify > 500) {
                                 lastNotify = System.currentTimeMillis()
+                                val elapsed = (System.currentTimeMillis() - speedStartedAt)
+                                    .coerceAtLeast(1)
+                                val speed = ((done - speedStartBytes).coerceAtLeast(0) * 1000) / elapsed
                                 val progressItem = item.copy(
                                     bytesDone = done,
                                     size = if (total > 0) total else item.size,
+                                    bytesPerSec = speed,
                                 )
                                 store.update(id) {
                                     it.copy(
                                         bytesDone = done,
                                         size = if (total > 0) total.coerceAtLeast(0) else it.size,
+                                        bytesPerSec = speed,
                                     )
                                 }
                                 TransferNotifications.updateProgress(applicationContext, progressItem)
@@ -344,6 +361,8 @@ class DownloadWorker(
                         size = finalSize,
                         localFile = saved,
                         error = null,
+                        errorCode = null,
+                        bytesPerSec = 0,
                         updatedAt = now(),
                     )
                 }
@@ -356,9 +375,20 @@ class DownloadWorker(
         } catch (error: CancellationException) {
             throw error
         } catch (error: IOException) {
-            fail(store, id, error.message ?: applicationContext.getString(R.string.error_network), retry = true)
+            fail(
+                store,
+                id,
+                error.message ?: applicationContext.getString(R.string.error_network),
+                retry = true,
+                code = "NETWORK_ERROR",
+            )
         } catch (error: Exception) {
-            fail(store, id, error.message ?: applicationContext.getString(R.string.transfer_error_download_failed), retry = false)
+            fail(
+                store,
+                id,
+                error.message ?: applicationContext.getString(R.string.transfer_error_download_failed),
+                retry = false,
+            )
         }
     }
 
@@ -453,11 +483,14 @@ class DownloadWorker(
         id: String,
         message: String,
         retry: Boolean,
+        code: String? = null,
     ): Result {
         store.update(id) {
             it.copy(
                 status = if (retry) TransferStatus.QUEUED else TransferStatus.FAILED,
                 error = message,
+                errorCode = code,
+                bytesPerSec = 0,
                 updatedAt = now(),
             )
         }

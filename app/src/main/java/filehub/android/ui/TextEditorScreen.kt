@@ -67,6 +67,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -140,6 +147,7 @@ fun TextEditorScreen(
     startInEdit: Boolean = false,
     onSaved: (() -> Unit)? = null,
     allowEditing: Boolean = true,
+    markdownImages: MarkdownImageContext? = null,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -371,7 +379,22 @@ fun TextEditorScreen(
         headerOffsetPx = headerOffsetPx.coerceIn(-headerHeightPx.toFloat(), 0f)
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = palette.background) {
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .onPreviewKeyEvent { event ->
+                val saveCombo = event.type == KeyEventType.KeyDown &&
+                    event.key == Key.S &&
+                    (event.isCtrlPressed || event.isMetaPressed)
+                if (saveCombo) {
+                    if (state.writable && !state.saving) viewModel.save()
+                    true
+                } else {
+                    false
+                }
+            },
+        color = palette.background,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -464,6 +487,7 @@ fun TextEditorScreen(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .background(palette.background),
+                                images = markdownImages,
                                 onScroll = { scrollY ->
                                     headerOffsetPx = -minOf(scrollY, headerHeightPx).toFloat()
                                 },
