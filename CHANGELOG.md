@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.1.14 - 2026-12-02
+
+### Added
+
+- Hardware keyboard shortcuts: F2 renames the single selected file or folder, and Ctrl/Cmd+S saves the open text document without closing it.
+- A "show hidden files" switch stores the server preference and refreshes the browser. Hidden entries are shown semi-transparent, matching server 0.2.14's `hidden` flag.
+
+### Fixed
+
+- Markdown relative image resolution now matches server 0.2.14: percent-encoded paths from `marked` are decoded exactly once, `..` segments clamp at the root instead of failing, and a literal `%` is encoded once.
+- The directory picker discards stale "load more" results when the root or path changes, so quickly switching locations cannot merge old files into the new folder.
+
+
+## v0.1.13 - 2026-12-02
+
+### Added
+
+- Remote mounts can create single-file or single-folder public shares on server 0.2.12+. The share dialog explains that the server proxies the remote mount, keeps read-only mounts locked to read-only, and the share list marks proxied shares and upstream read-only state.
+- Markdown previews resolve relative images (`pic.png`, `./shot.png`, `../assets/shot.png`) against the document folder, including Chinese and space-containing names. Images are fetched with the profile token only on the FileHub origin; external images stay anonymous.
+- File entries carry the server's `readable` / `writable` / `can_delete` / `hardlink_count` fields. Unreadable files cannot be previewed or downloaded, write actions disappear on read-only entries, and details show the hard-link count.
+- Remote folders can create ZIP archives on server 0.2.12+; older servers keep the previous behaviour and hide the action. Transfer pages show live speed and the server error code for each failed file.
+- Server version parsing gates remote sharing, remote ZIP and permission-aware actions on 0.2.12+; unknown versions are treated as old.
+
+### Fixed
+
+- Markdown image previews no longer inherit the 1.533x text line spacing: image lines previously reserved extra blank height above the image, which made tall screenshots look hundreds of pixels away from the preceding text. Images now sit directly under their paragraph, and relative images still resolve through the authenticated download endpoint.
+- Markdown previews are scrollable again: the selectable TextView swallowed vertical drags on MIUI/HyperOS, so long documents appeared stuck. Text selection is disabled in the preview while links still work.
+- Coroutine cancellations are rethrown instead of being turned into `ct4 was canceled` / `t10 was canceled` banners. Switching servers, retrying and leaving a long operation no longer surfaces internal job names.
+- The avatar URL now includes the user id (`?u=<id>&v=<version>`), matching server 0.2.9 and preventing a shared cache from reusing another account's avatar.
+- Uploads go through a transport abstraction: the existing 4 MB chunked path remains the fallback and handles lost sessions by recreating the upload. Streaming upload stays disabled until the normal upload API contract is frozen.
+
+
 ## v0.1.12 - 2026-11-29
 
 ### Added
