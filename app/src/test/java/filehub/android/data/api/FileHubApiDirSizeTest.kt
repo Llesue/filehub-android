@@ -63,5 +63,38 @@ class FileHubApiDirSizeTest {
         assertEquals("ready", result.status)
         assertEquals(123456L, result.size)
         assertEquals(true, result.partial)
+        assertNull(result.actualSize)
+        assertEquals(0L, result.hardlinkFiles)
+        assertNull(result.mode)
+    }
+
+    @Test
+    fun readyLocalScanParsesActualUsageAndHardlinks() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"status":"ready","size":123456,"actual_size":98765,
+                   "hardlink_files":12,"mode":"logical","indexed":true,
+                   "partial":false,"stale":false,"refreshing":false,"error":null}""",
+            ),
+        )
+        val result = api().dirSize(1, "archive")
+        assertEquals(98765L, result.actualSize)
+        assertEquals(12L, result.hardlinkFiles)
+        assertEquals("logical", result.mode)
+    }
+
+    @Test
+    fun diskModeKeepsActualSize() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"status":"ready","size":98765,"actual_size":98765,
+                   "hardlink_files":0,"mode":"disk","indexed":false,
+                   "partial":false,"stale":false,"refreshing":false,"error":null}""",
+            ),
+        )
+        val result = api().dirSize(1, "archive")
+        assertEquals(98765L, result.actualSize)
+        assertEquals("disk", result.mode)
+        assertEquals(0L, result.hardlinkFiles)
     }
 }

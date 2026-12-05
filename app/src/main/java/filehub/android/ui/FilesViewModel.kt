@@ -62,7 +62,13 @@ internal fun resolveTransferPaths(currentPath: String, names: List<String>): Lis
 
 sealed interface DirSizeState {
     data object Loading : DirSizeState
-    data class Ready(val size: Long, val partial: Boolean) : DirSizeState
+    data class Ready(
+        val size: Long,
+        val actualSize: Long?,
+        val hardlinkFiles: Long,
+        val mode: String?,
+        val partial: Boolean,
+    ) : DirSizeState
     data object Failed : DirSizeState
 }
 
@@ -359,7 +365,13 @@ class FilesViewModel(
                 }
                 if (result == null) break
                 if (result.status.isEmpty() || result.status == "ready") {
-                    state = DirSizeState.Ready(result.size ?: 0L, result.partial || result.error != null)
+                    state = DirSizeState.Ready(
+                        size = result.size ?: 0L,
+                        actualSize = result.actualSize,
+                        hardlinkFiles = result.hardlinkFiles,
+                        mode = result.mode,
+                        partial = result.partial || result.error != null,
+                    )
                     break
                 }
                 if (result.status == "error") break
@@ -1168,40 +1180,94 @@ class FilesViewModel(
         }
     }
 
-    fun moveEntry(entry: FileEntry, destRootId: Long, destPath: String) {
-        transferPaths(listOf(entry.name), destRootId, destPath, move = true)
+    fun moveEntry(
+        entry: FileEntry,
+        destRootId: Long,
+        destPath: String,
+        preserveMtime: Boolean = true,
+    ) {
+        transferPaths(
+            listOf(entry.name),
+            destRootId,
+            destPath,
+            move = true,
+            preserveMtime = preserveMtime,
+        )
     }
 
-    fun copyEntry(entry: FileEntry, destRootId: Long, destPath: String) {
-        transferPaths(listOf(entry.name), destRootId, destPath, move = false)
+    fun copyEntry(
+        entry: FileEntry,
+        destRootId: Long,
+        destPath: String,
+        preserveMtime: Boolean = true,
+    ) {
+        transferPaths(
+            listOf(entry.name),
+            destRootId,
+            destPath,
+            move = false,
+            preserveMtime = preserveMtime,
+        )
     }
 
-    fun moveSelected(destRootId: Long, destPath: String) {
+    fun moveSelected(
+        destRootId: Long,
+        destPath: String,
+        preserveMtime: Boolean = true,
+    ) {
         val current = _state.value
         transferPaths(
             current.entries.filter { it.name in current.selected }.map { it.name },
             destRootId,
             destPath,
             move = true,
+            preserveMtime = preserveMtime,
         )
     }
 
-    fun copySelected(destRootId: Long, destPath: String) {
+    fun copySelected(
+        destRootId: Long,
+        destPath: String,
+        preserveMtime: Boolean = true,
+    ) {
         val current = _state.value
         transferPaths(
             current.entries.filter { it.name in current.selected }.map { it.name },
             destRootId,
             destPath,
             move = false,
+            preserveMtime = preserveMtime,
         )
     }
 
-    fun moveEntries(entries: List<FileEntry>, destRootId: Long, destPath: String) {
-        transferPaths(entries.map { it.name }, destRootId, destPath, move = true)
+    fun moveEntries(
+        entries: List<FileEntry>,
+        destRootId: Long,
+        destPath: String,
+        preserveMtime: Boolean = true,
+    ) {
+        transferPaths(
+            entries.map { it.name },
+            destRootId,
+            destPath,
+            move = true,
+            preserveMtime = preserveMtime,
+        )
     }
 
-    fun copyEntries(entries: List<FileEntry>, destRootId: Long, destPath: String) {
-        transferPaths(entries.map { it.name }, destRootId, destPath, move = false)
+    fun copyEntries(
+        entries: List<FileEntry>,
+        destRootId: Long,
+        destPath: String,
+        preserveMtime: Boolean = true,
+    ) {
+        transferPaths(
+            entries.map { it.name },
+            destRootId,
+            destPath,
+            move = false,
+            preserveMtime = preserveMtime,
+        )
     }
 
     fun zipEntries(entries: List<FileEntry>, name: String) {
@@ -1280,6 +1346,7 @@ class FilesViewModel(
         destRootId: Long,
         destPath: String,
         move: Boolean,
+        preserveMtime: Boolean,
     ) {
         if (paths.isEmpty()) return
         val current = _state.value
@@ -1290,9 +1357,23 @@ class FilesViewModel(
         viewModelScope.launch {
             runCatching {
                 if (move) {
-                    repository.move(profile, root.id, fullPaths, destRootId, destPath)
+                    repository.move(
+                        profile,
+                        root.id,
+                        fullPaths,
+                        destRootId,
+                        destPath,
+                        preserveMtime,
+                    )
                 } else {
-                    repository.copy(profile, root.id, fullPaths, destRootId, destPath)
+                    repository.copy(
+                        profile,
+                        root.id,
+                        fullPaths,
+                        destRootId,
+                        destPath,
+                        preserveMtime,
+                    )
                 }
             }.onSuccess { job ->
                 _state.update { it.copy(operationLoading = false, selected = emptySet()) }

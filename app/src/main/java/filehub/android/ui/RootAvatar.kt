@@ -20,7 +20,6 @@ import androidx.compose.ui.unit.dp
 import coil3.ImageLoader
 import coil3.compose.SubcomposeAsyncImage
 import filehub.android.R
-import filehub.android.core.model.FileKind
 import filehub.android.core.model.FileRoot
 
 @Composable
@@ -32,14 +31,14 @@ internal fun RootAvatar(
 ) {
     if (!root.isRemote) {
         Icon(
-            painter = painterResource(R.drawable.ic_file_folder),
+            painter = painterResource(R.drawable.ic_server),
             contentDescription = null,
-            tint = fileIconColor(FileKind.Folder),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(size),
         )
         return
     }
-    val name = root.remoteOwnerName?.takeIf { it.isNotBlank() } ?: root.alias
+    val name = root.remoteOwnerName?.takeIf { it.isNotBlank() }
     if (avatarUrl != null && imageLoader != null) {
         SubcomposeAsyncImage(
             model = avatarUrl,
@@ -49,11 +48,18 @@ internal fun RootAvatar(
                 .size(size)
                 .clip(CircleShape),
             contentScale = ContentScale.Crop,
-            loading = { InitialAvatar(name, size) },
-            error = { InitialAvatar(name, size) },
+            loading = { InitialAvatar(name ?: root.alias, size) },
+            error = { InitialAvatar(name ?: root.alias, size) },
         )
-    } else {
+    } else if (name != null) {
         InitialAvatar(name, size)
+    } else {
+        Icon(
+            painter = painterResource(R.drawable.ic_globe),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(size),
+        )
     }
 }
 

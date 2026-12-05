@@ -21,6 +21,16 @@ class ServerVersionTest {
     }
 
     @Test
+    fun prereleaseVersionsCompareByNumericCore() {
+        assertTrue(supportsServerVersion("0.3.0-alpha.1", "0.3.0"))
+        assertTrue(supportsServerVersion("0.3.0-alpha.6", "0.3.0"))
+        assertTrue(supportsServerVersion("0.3.0-beta.1", "0.3.0"))
+        assertTrue(supportsServerVersion("0.3.0-rc.1", "0.3.0"))
+        assertTrue(supportsServerVersion("0.3.1", "0.3.0"))
+        assertFalse(supportsServerVersion("0.2.14", "0.3.0"))
+    }
+
+    @Test
     fun unknownVersionsAreTreatedAsOld() {
         assertFalse(supportsServerVersion(null, "0.2.12"))
         assertFalse(supportsServerVersion("", "0.2.12"))

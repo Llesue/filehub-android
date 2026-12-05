@@ -81,7 +81,6 @@ fun MyScreen(
     usage: UsageUiState,
     serverVersion: filehub.android.data.api.VersionDto?,
     clientUpdate: ClientUpdateUiState,
-    versionError: String?,
     onLoadUsage: () -> Unit,
     onLoadServerVersion: () -> Unit,
     onLoadClientUpdate: () -> Unit,
@@ -298,7 +297,6 @@ fun MyScreen(
                 VersionCard(
                     serverVersion = serverVersion,
                     clientUpdate = clientUpdate,
-                    versionError = versionError,
                 )
             }
             val appearanceCard: @Composable () -> Unit = {
@@ -518,7 +516,6 @@ private fun QuotaRing(usage: UsageUiState) {
 private fun VersionCard(
     serverVersion: filehub.android.data.api.VersionDto?,
     clientUpdate: ClientUpdateUiState,
-    versionError: String?,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val release = clientUpdate.release
@@ -568,13 +565,6 @@ private fun VersionCard(
                 dialog = true
             },
         )
-        versionError?.let {
-            Text(
-                text = it,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
     }
 
     if (dialog) {

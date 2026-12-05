@@ -69,7 +69,8 @@ class FilesRepository(
         paths: List<String>,
         destRootId: Long,
         destPath: String,
-    ): JobAcceptedDto = api(profile).copy(rootId, paths, destRootId, destPath)
+        preserveMtime: Boolean = true,
+    ): JobAcceptedDto = api(profile).copy(rootId, paths, destRootId, destPath, preserveMtime)
 
     suspend fun move(
         profile: ServerProfile,
@@ -77,7 +78,8 @@ class FilesRepository(
         paths: List<String>,
         destRootId: Long,
         destPath: String,
-    ): JobAcceptedDto = api(profile).move(rootId, paths, destRootId, destPath)
+        preserveMtime: Boolean = true,
+    ): JobAcceptedDto = api(profile).move(rootId, paths, destRootId, destPath, preserveMtime)
 
     suspend fun thumbStatus(
         profile: ServerProfile,

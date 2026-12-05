@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -259,6 +260,28 @@ fun DirectoryPickerDialog(
                         Spacer(Modifier.size(4.dp))
                         Text(stringResource(R.string.directory_picker_new))
                     }
+                }
+
+                if (state.mode == DirectoryPickerMode.MoveCopy && state.showPreserveMtime) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.preserve_mtime),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = state.preserveMtime,
+                            onCheckedChange = viewModel::setPreserveMtime,
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.preserve_mtime_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         },

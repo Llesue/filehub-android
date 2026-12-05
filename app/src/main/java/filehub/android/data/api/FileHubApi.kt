@@ -191,6 +191,7 @@ internal data class TransferRequest(
     val paths: List<String>,
     @SerialName("dest_root") val destRoot: Long,
     @SerialName("dest_path") val destPath: String?,
+    @SerialName("preserve_mtime") val preserveMtime: Boolean = true,
 )
 
 @Serializable
@@ -383,6 +384,12 @@ data class DirSizeDto(
     val status: String = "",
     /** Null while a local-root scan is queued or running. */
     val size: Long? = null,
+    /** Actual disk usage; null on older servers and some cached remote results. */
+    @SerialName("actual_size") val actualSize: Long? = null,
+    /** Number of files with more than one hard link in the tree. */
+    @SerialName("hardlink_files") val hardlinkFiles: Long = 0,
+    /** `logical` or `disk`; absent on older servers. */
+    val mode: String? = null,
     val partial: Boolean = false,
     val error: String? = null,
 )
@@ -726,9 +733,10 @@ class FileHubApi(
         paths: List<String>,
         destRoot: Long,
         destPath: String,
+        preserveMtime: Boolean = true,
     ): JobAcceptedDto = postJson(
         path = "fs/copy",
-        body = TransferRequest(rootId, paths, destRoot, destPath),
+        body = TransferRequest(rootId, paths, destRoot, destPath, preserveMtime),
         serializer = TransferRequest.serializer(),
         deserializer = JobAcceptedDto.serializer(),
     )
@@ -738,9 +746,10 @@ class FileHubApi(
         paths: List<String>,
         destRoot: Long,
         destPath: String,
+        preserveMtime: Boolean = true,
     ): JobAcceptedDto = postJson(
         path = "fs/move",
-        body = TransferRequest(rootId, paths, destRoot, destPath),
+        body = TransferRequest(rootId, paths, destRoot, destPath, preserveMtime),
         serializer = TransferRequest.serializer(),
         deserializer = JobAcceptedDto.serializer(),
     )

@@ -55,6 +55,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -265,6 +266,10 @@ fun FileBrowserScreen(
             mode = DirectoryPickerMode.MoveCopy,
             excludeRootId = root.id,
             excludePaths = excluded,
+            showPreserveMtime = supportsServerVersion(
+                current.profile?.serverVersion,
+                "0.3.0",
+            ),
         )
     }
 
@@ -1354,16 +1359,17 @@ fun FileBrowserScreen(
             viewModel = directoryPicker,
             onPick = { rootId, path ->
                 val targets = transferTargets
+                val preserveMtime = pickerState.preserveMtime
                 if (targets != null) {
                     if (transferMove) {
-                        viewModel.moveEntries(targets, rootId, path)
+                        viewModel.moveEntries(targets, rootId, path, preserveMtime)
                     } else {
-                        viewModel.copyEntries(targets, rootId, path)
+                        viewModel.copyEntries(targets, rootId, path, preserveMtime)
                     }
                 } else if (transferMove) {
-                    viewModel.moveSelected(rootId, path)
+                    viewModel.moveSelected(rootId, path, preserveMtime)
                 } else {
-                    viewModel.copySelected(rootId, path)
+                    viewModel.copySelected(rootId, path, preserveMtime)
                 }
                 transferTargets = null
                 directoryPicker.close()
@@ -1995,7 +2001,6 @@ private fun FileCard(
     } else {
         "$size · $time"
     }
-    val meta = if (access != null) "$details · $access" else details
     LaunchedEffect(entry.name, entry.modified, sizeUnknown) {
         if (sizeUnknown && dirSizeState == null) onRequestDirSize()
     }
@@ -2035,13 +2040,28 @@ private fun FileCard(
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = details,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (access != null) {
+                    Icon(
+                        Icons.Filled.Lock,
+                        contentDescription = access,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
         }
     }
     if (contextMenu != null) {
@@ -2067,7 +2087,17 @@ private fun GridCard(
     onToggle: () -> Unit,
 ) {
     val context = LocalContext.current
-    val label = stringResource(R.string.file_item_description, entry.name, fileKindLabel(entry.kind))
+    val access = when {
+        !entry.readable -> stringResource(R.string.file_no_access)
+        !entry.writable -> stringResource(R.string.file_read_only)
+        else -> null
+    }
+    val baseLabel = stringResource(
+        R.string.file_item_description,
+        entry.name,
+        fileKindLabel(entry.kind),
+    )
+    val label = if (access != null) "$baseLabel, $access" else baseLabel
     val meta = if (entry.isDir) {
         relativeTimeText(entry.modified)
     } else {
@@ -2117,14 +2147,30 @@ private fun GridCard(
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            Text(
-                text = meta,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 2.dp),
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (access != null) {
+                    Icon(
+                        Icons.Filled.Lock,
+                        contentDescription = access,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -2290,6 +2336,24 @@ private fun FileDetailsDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 DetailRow(stringResource(R.string.file_type), fileKindLabel(entry.kind))
                 DetailRow(stringResource(R.string.file_size), size)
+                if (entry.isDir && dirSizeState is DirSizeState.Ready) {
+                    val actual = dirSizeState.actualSize
+                    if (dirSizeState.mode != "disk" &&
+                        actual != null &&
+                        actual != dirSizeState.size
+                    ) {
+                        DetailRow(
+                            stringResource(R.string.file_actual_size),
+                            Formatter.formatShortFileSize(context, actual),
+                        )
+                    }
+                    if (dirSizeState.hardlinkFiles > 0) {
+                        DetailRow(
+                            stringResource(R.string.file_hardlink_files),
+                            dirSizeState.hardlinkFiles.toString(),
+                        )
+                    }
+                }
                 if (sizeUnknown && dirSizeState is DirSizeState.Failed) {
                     TextButton(onClick = onRetryDirSize) {
                         Text(stringResource(R.string.common_retry))

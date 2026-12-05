@@ -148,7 +148,6 @@ fun FileHubApp(viewModel: AppViewModel) {
     val usage by viewModel.usage.collectAsStateWithLifecycle()
     val serverVersion by viewModel.serverVersion.collectAsStateWithLifecycle()
     val clientUpdate by viewModel.clientUpdate.collectAsStateWithLifecycle()
-    val versionError by viewModel.versionError.collectAsStateWithLifecycle()
     val configuration = LocalConfiguration.current
     val shellMode = shellModeFor(
         configuration.screenWidthDp,
@@ -367,7 +366,6 @@ fun FileHubApp(viewModel: AppViewModel) {
                         usage = usage,
                         serverVersion = serverVersion,
                         clientUpdate = clientUpdate,
-                        versionError = versionError,
                         onLoadUsage = viewModel::loadUsage,
                         onLoadServerVersion = viewModel::loadServerVersion,
                         onLoadClientUpdate = { viewModel.loadClientUpdate() },
@@ -494,7 +492,6 @@ fun FileHubApp(viewModel: AppViewModel) {
                         usage = usage,
                         serverVersion = serverVersion,
                         clientUpdate = clientUpdate,
-                        versionError = versionError,
                         theme = theme,
                         language = language,
                         onThemeChange = viewModel::setTheme,

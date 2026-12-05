@@ -70,7 +70,6 @@ data class LoginUiState(
 data class ClientUpdateUiState(
     val release: ClientRelease? = null,
     val checking: Boolean = false,
-    val error: String? = null,
 )
 
 class AppViewModel(
@@ -114,8 +113,6 @@ class AppViewModel(
 
     private val _clientUpdate = MutableStateFlow(ClientUpdateUiState())
     val clientUpdate: StateFlow<ClientUpdateUiState> = _clientUpdate.asStateFlow()
-    private val _versionError = MutableStateFlow<String?>(null)
-    val versionError: StateFlow<String?> = _versionError.asStateFlow()
 
     private val _login = MutableStateFlow(LoginUiState())
     val login: StateFlow<LoginUiState> = _login.asStateFlow()
@@ -333,20 +330,18 @@ class AppViewModel(
             runCatching { filesRepository.version(profile) }
                 .onSuccess {
                     _serverVersion.value = it
-                    _versionError.value = null
                     if (it.version.isNotBlank()) {
                         repository.updateServerVersion(profile.id, it.version)
                     }
                 }
                 .onFailure { error ->
                     error.rethrowIfCancellation()
-                    _versionError.value = application.getString(R.string.version_check_failed)
                 }
             _serverVersionLoading.value = false
         }
     }
 
-    fun loadClientUpdate(force: Boolean = false, reportError: Boolean = false) {
+    fun loadClientUpdate(force: Boolean = false) {
         val cached = clientUpdateChecker.cached()
         if (cached != null) {
             _clientUpdate.update { it.copy(release = cached) }
@@ -355,38 +350,22 @@ class AppViewModel(
             return
         }
         if (_clientUpdate.value.checking) return
-        _clientUpdate.update { it.copy(checking = true, error = null) }
+        _clientUpdate.update { it.copy(checking = true) }
         viewModelScope.launch {
             runCatching { clientUpdateChecker.check() }
                 .onSuccess { release ->
                     _clientUpdate.value = ClientUpdateUiState(release = release)
-                    _versionError.value = null
                 }
                 .onFailure { error ->
                     error.rethrowIfCancellation()
-                    _clientUpdate.update { state ->
-                        state.copy(
-                            checking = false,
-                            error = if (reportError) {
-                                application.getString(R.string.version_check_failed)
-                            } else {
-                                state.error
-                            },
-                        )
-                    }
-                    if (reportError) {
-                        _versionError.value = application.getString(R.string.version_check_failed)
-                    }
-                    return@launch
                 }
             _clientUpdate.update { it.copy(checking = false) }
         }
     }
 
     fun refreshVersions() {
-        _versionError.value = null
         loadServerVersion()
-        loadClientUpdate(force = true, reportError = true)
+        loadClientUpdate(force = true)
     }
 
     fun refreshRoots() {

@@ -52,6 +52,8 @@ data class DirectoryPickerState(
     val manualPath: String = "",
     val pickedRootId: Long? = null,
     val pickedPath: String? = null,
+    val preserveMtime: Boolean = true,
+    val showPreserveMtime: Boolean = false,
 )
 
 class DirectoryPickerViewModel(
@@ -74,6 +76,7 @@ class DirectoryPickerViewModel(
         mode: DirectoryPickerMode,
         excludeRootId: Long? = null,
         excludePaths: List<String> = emptyList(),
+        showPreserveMtime: Boolean = false,
     ) {
         val availableRoots = selectableRoots(roots)
         val root = availableRoots.firstOrNull { it.id == initialRootId }
@@ -95,6 +98,8 @@ class DirectoryPickerViewModel(
             excludeRootId = excludeRootId,
             excludePaths = excludePaths.map(::normalize).filter { it.isNotEmpty() },
             manualPath = path,
+            showPreserveMtime = showPreserveMtime && mode == DirectoryPickerMode.MoveCopy,
+            preserveMtime = true,
         )
         load(root.id, path)
     }
@@ -102,6 +107,10 @@ class DirectoryPickerViewModel(
     fun close() {
         loadJob?.cancel()
         _state.value = DirectoryPickerState()
+    }
+
+    fun setPreserveMtime(enabled: Boolean) {
+        _state.update { it.copy(preserveMtime = enabled) }
     }
 
     fun switchRoot(rootId: Long) {

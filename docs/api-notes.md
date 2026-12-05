@@ -19,10 +19,15 @@ Notes collected while building the Android client. Paths are relative to
 
 - `POST /fs/copy`, `POST /fs/move`, `POST /archive/zip` and
   `POST /archive/unzip` return `{ "job_id": "...", "status": "queued" }`.
+- Server 0.3.0 adds `preserve_mtime` to `POST /fs/copy` and `/fs/move`.
+  It defaults to `true`; older servers ignore the field.
 - `GET /jobs?since=` lists jobs; `GET /jobs/{id}` returns one job;
   `DELETE /jobs/{id}` cancels it.
 - Status values: `queued`, `running`, `completed`, `failed`, `cancelled`.
   `progress`/`total` count items; `bytes_done`/`bytes_total` are optional.
+- Server 0.3.0 adds optional `files`, `transport`, `phase` and
+  `fallback_reason` to job JSON. Android currently ignores them; they are
+  candidates for a richer transfer UI.
 - Treat a missing job after a server restart as a failure, not as success.
 
 ## Directory listing
@@ -84,3 +89,6 @@ Notes collected while building the Android client. Paths are relative to
   with `reason`/`message`. `POST /thumb/retry` clears cached failures.
 - `GET /fs/dir-size?root&path` returns `status`, `size`, `partial`; remote
   peers can truncate very large directories.
+- Server 0.3.0 adds `actual_size`, `hardlink_files` and `mode` (`logical` or
+  `disk`). `actual_size` can be `null` for old or cached remote results; the
+  Android client only shows it when present and different from `size`.

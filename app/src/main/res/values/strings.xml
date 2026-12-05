@@ -80,6 +80,8 @@
     <string name="file_name">Name</string>
     <string name="file_type">Type</string>
     <string name="file_size">Size</string>
+    <string name="file_actual_size">Actual disk usage</string>
+    <string name="file_hardlink_files">Hard-linked files</string>
     <string name="file_modified">Modified</string>
     <string name="file_path">Path</string>
     <string name="file_folder">Folder</string>
@@ -482,7 +484,6 @@
     <string name="exif_orientation_270">Rotated 270°</string>
     <string name="text_preview_truncated">File is large; showing the first part only.</string>
     <string name="sort_remote_size_hint">Remote folder sizes may be incomplete.</string>
-    <string name="version_check_failed">Update check failed</string>
     <string name="version_new">New %1$s</string>
     <string name="client_update_title">New Android version</string>
     <string name="client_update_body">Current %1$s · Latest %2$s</string>
@@ -546,6 +547,8 @@
     <string name="directory_picker_load_more">Load more</string>
     <string name="directory_picker_new">New folder</string>
     <string name="directory_picker_select">Select this folder</string>
+    <string name="preserve_mtime">Preserve modified time</string>
+    <string name="preserve_mtime_hint">Off uses the current time for copied or moved files.</string>
     <string name="directory_picker_invalid_path">Invalid folder path</string>
     <string name="directory_picker_self_target">Cannot choose the source folder or one of its subfolders</string>
     <string name="directory_picker_read_only">A read-only folder cannot be created or selected</string>

@@ -72,6 +72,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.draw.clipToBounds
@@ -1061,6 +1062,34 @@ private fun DocumentStatusBar(
     }
 }
 
+/**
+ * Inserts four-column indentation at the selection. Compose does not render a
+ * literal tab with a visible width, so use spaces to match the web editor's
+ * tab stops; Shift+Tab is left to the system for focus navigation.
+ */
+internal fun insertTabAtSelection(value: TextFieldValue): TextFieldValue {
+    val start = minOf(value.selection.start, value.selection.end)
+        .coerceIn(0, value.text.length)
+    val end = maxOf(value.selection.start, value.selection.end)
+        .coerceIn(start, value.text.length)
+    val lineStart = if (start == 0) {
+        0
+    } else {
+        value.text.lastIndexOf('\n', start - 1).let { if (it < 0) 0 else it + 1 }
+    }
+    var column = 0
+    for (index in lineStart until start) {
+        column += if (value.text[index] == '\t') 4 else 1
+    }
+    val spaces = " ".repeat(4 - (column % 4))
+    val text = value.text.replaceRange(start, end, spaces)
+    return value.copy(
+        text = text,
+        selection = TextRange(start + spaces.length),
+        composition = null,
+    )
+}
+
 @Composable
 private fun EditorBody(
     state: TextEditorState,
@@ -1173,7 +1202,21 @@ private fun EditorBody(
                     visualTransformation = transformation,
                     onTextLayout = onTextLayout,
                     modifier = (if (markdown || wrap) Modifier.fillMaxWidth() else Modifier)
-                        .focusRequester(focusRequester),
+                        .focusRequester(focusRequester)
+                        .onPreviewKeyEvent { event ->
+                            if (
+                                event.type == KeyEventType.KeyDown &&
+                                event.key == Key.Tab &&
+                                !event.isShiftPressed &&
+                                !event.isCtrlPressed &&
+                                !event.isMetaPressed
+                            ) {
+                                onValueChange(insertTabAtSelection(fieldValue))
+                                true
+                            } else {
+                                false
+                            }
+                        },
                 )
             }
         }
