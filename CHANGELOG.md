@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.2.0 - 2026-12-06
+
+### Added
+
+- Directory details show actual disk usage and the number of hard-linked files when the server reports them (FileHub 0.3.0+). Older servers keep the previous directory-size display.
+- Copy and move dialogs have a "preserve modified time" switch, on by default. The field is sent to the server and ignored by older versions.
+- Hardware keyboard Tab inserts four-column indentation at the cursor in the text and Markdown editors. A selection is replaced, and Shift+Tab still moves focus.
+- Read-only files use a lock icon in list and grid views instead of a text badge.
+- Local roots use a server icon; remote roots without an owner avatar use a globe icon.
+- Markdown table center and right alignment markers are covered by a regression test.
+
+### Changed
+
+- Version checks no longer show "update check failed" in My > Version. Failures are silent and keep the last known version.
+- The client is compatible with FileHub server 0.3.0–0.3.1; 0.2.14 and older hide the new directory-size fields and the mtime switch.
+
+
 ## v0.1.14 - 2026-12-02
 
 ### Added
