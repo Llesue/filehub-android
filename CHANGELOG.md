@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.2.1 - 2026-12-12
+
+### Added
+
+- Remote avatars use the server's stable `avatar_key`, so reusing a mount or grant cannot show another owner's cached avatar.
+- RAW extensions now cover CR3, NRW, SR2, SRF, RAF, ORF, RW2, RWL, PEF, SRW, 3FR and IIQ. Previews still use the server's embedded JPEG.
+- Image details show colour space, page count, alpha, bit depth, RAW/AVIF preview state, panorama and animation flags.
+- Image preview can rotate JPEG/TIFF EXIF orientation left or right. The action is hidden on remote roots and older servers.
+- Zoomed local images request a high-resolution viewport crop after gestures settle. Remote roots and unsupported formats keep the existing preview. The previous crop stays visible and translates while panning; the new crop is preloaded before it replaces the sharp layer.
+- Double-tap now targets true 100% (one source pixel per screen pixel) when a local high-resolution crop is available. The redundant original-image button is hidden for those images.
+- Animated GIF and WebP previews load the original file through Coil; API 26–27 plays GIFs with the legacy decoder, API 28+ also handles animated WebP.
+- Folder sync now blocks delete propagation when either scan is incomplete, downloads through a temporary file instead of truncating the previous local copy, keeps pending conflicts sticky, and preserves upload resume IDs on failures.
+- Sync runs checkpoint every 100 files or 5 minutes and continue in a new worker. Folder sync also verifies content by hash every 7 days, catching same-size/same-mtime changes.
+
+### Changed
+
+- The client is compatible with FileHub server 0.3.2–0.3.3; older servers hide the new image actions.
+- Image and crop URLs carry the current preview version, so a rotation invalidates both Coil and server preview caches.
+
+
 ## v0.2.0 - 2026-12-06
 
 ### Added
