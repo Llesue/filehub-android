@@ -58,6 +58,26 @@ class FileHubApiRootsTest {
     }
 
     @Test
+    fun remoteInfoCarriesAvatarKey() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"roots":[{"id":2,"alias":"peer","read_only":true,
+                   "kind":"remote","mount_id":9,"online":true}]}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setBody(
+                """{"mounts":[{"id":9,"root_id":2,"owner_name":"Owner",
+                   "avatar_version":3,"avatar_key":"stable-key"}]}""",
+            ),
+        )
+        val roots = api().rootsWithRemoteInfo()
+        assertEquals("Owner", roots.single().remoteOwnerName)
+        assertEquals(3L, roots.single().remoteAvatarVersion)
+        assertEquals("stable-key", roots.single().remoteAvatarKey)
+    }
+
+    @Test
     fun oldServerErrorIsReportedWithStatus() {
         server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":{"code":"INTERNAL_ERROR"}}"""))
         val error = assertThrows(FileHubApiException::class.java) {

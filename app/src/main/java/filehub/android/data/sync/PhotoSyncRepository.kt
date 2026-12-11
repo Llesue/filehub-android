@@ -174,6 +174,9 @@ class PhotoSyncRepository(
 
     suspend fun entries(profileId: String): List<PhotoSyncEntryEntity> = dao.entries(profileId)
 
+    suspend fun entry(profileId: String, signature: String): PhotoSyncEntryEntity? =
+        dao.entry(profileId, signature)
+
     suspend fun saveEntry(entry: PhotoSyncEntryEntity) = dao.saveEntry(entry)
 
     suspend fun saveHash(
@@ -222,6 +225,7 @@ object PhotoSyncScheduler {
     private fun periodicName(profileId: String) = "photo-sync-periodic-$profileId"
     private fun nowName(profileId: String) = "photo-sync-now-$profileId"
     private fun catchUpName(profileId: String) = "photo-sync-catchup-$profileId"
+    private fun batchName(profileId: String) = "photo-sync-batch-$profileId"
     private fun wifiCatchUpName(profileId: String) = "photo-sync-wifi-$profileId"
 
     fun schedulePeriodic(context: Context, config: PhotoSyncConfigEntity) {
@@ -318,6 +322,20 @@ object PhotoSyncScheduler {
         )
     }
 
+    /** Continues a run that stopped at the 100-file/5-minute checkpoint. */
+    fun enqueueBatchContinuation(context: Context, config: PhotoSyncConfigEntity) {
+        if (!config.enabled) return
+        val request = OneTimeWorkRequestBuilder<PhotoSyncWorker>()
+            .setConstraints(constraints(config))
+            .setInputData(workDataOf("profileId" to config.profileId, "trigger" to "batch"))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            batchName(config.profileId),
+            ExistingWorkPolicy.KEEP,
+            request,
+        )
+    }
+
     fun cancelPeriodic(context: Context, profileId: String) {
         WorkManager.getInstance(context).cancelUniqueWork(periodicName(profileId))
     }
@@ -327,6 +345,7 @@ object PhotoSyncScheduler {
         WorkManager.getInstance(context).cancelUniqueWork(nowName(profileId))
         WorkManager.getInstance(context).cancelUniqueWork(catchUpName(profileId))
         WorkManager.getInstance(context).cancelUniqueWork(wifiCatchUpName(profileId))
+        WorkManager.getInstance(context).cancelUniqueWork(batchName(profileId))
     }
 
     private fun constraints(config: PhotoSyncConfigEntity): Constraints {

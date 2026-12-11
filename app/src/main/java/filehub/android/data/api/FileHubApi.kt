@@ -137,6 +137,7 @@ internal data class RemoteMountDto(
     @SerialName("root_id") val rootId: Long = 0,
     @SerialName("owner_name") val ownerName: String? = null,
     @SerialName("avatar_version") val avatarVersion: Long = 0,
+    @SerialName("avatar_key") val avatarKey: String? = null,
 )
 
 @Serializable
@@ -192,6 +193,13 @@ internal data class TransferRequest(
     @SerialName("dest_root") val destRoot: Long,
     @SerialName("dest_path") val destPath: String?,
     @SerialName("preserve_mtime") val preserveMtime: Boolean = true,
+)
+
+@Serializable
+internal data class ImageRotateRequest(
+    val root: Long,
+    val path: String,
+    val direction: String,
 )
 
 @Serializable
@@ -549,7 +557,29 @@ internal data class ImagePropertiesDto(
     val width: Int? = null,
     val height: Int? = null,
     val format: String? = null,
+    @SerialName("color_space") val colorSpace: String? = null,
+    val pages: Int? = null,
+    @SerialName("has_alpha") val hasAlpha: Boolean? = null,
+    @SerialName("bit_depth") val bitDepth: Int? = null,
+    val rotatable: Boolean = false,
+    val animated: Boolean = false,
+    val panorama: Boolean = false,
+    @SerialName("raw_preview") val rawPreview: Boolean = false,
+    @SerialName("server_preview") val serverPreview: String? = null,
     val exif: Map<String, JsonElement>? = null,
+)
+
+@Serializable
+data class ImageInfoDto(
+    val width: Int? = null,
+    val height: Int? = null,
+    @SerialName("display_width") val displayWidth: Int? = null,
+    @SerialName("display_height") val displayHeight: Int? = null,
+    val pixels: Long? = null,
+    val limit: Long? = null,
+    val previewable: Boolean = true,
+    val reason: String? = null,
+    val pages: Int? = null,
 )
 
 @Serializable
@@ -649,6 +679,7 @@ class FileHubApi(
                 root.copy(
                     remoteOwnerName = mount.ownerName,
                     remoteAvatarVersion = mount.avatarVersion,
+                    remoteAvatarKey = mount.avatarKey,
                 )
             } else {
                 root
@@ -1137,6 +1168,24 @@ class FileHubApi(
         query = mapOf("root" to rootId.toString(), "path" to path),
     )
 
+    suspend fun imageInfo(rootId: Long, path: String): ImageInfoDto = getJson(
+        path = "fs/image-info",
+        deserializer = ImageInfoDto.serializer(),
+        query = mapOf("root" to rootId.toString(), "path" to path),
+    )
+
+    suspend fun rotateImage(rootId: Long, path: String, clockwise: Boolean) {
+        postJson(
+            path = "fs/image-rotate",
+            body = ImageRotateRequest(
+                root = rootId,
+                path = path,
+                direction = if (clockwise) "cw" else "ccw",
+            ),
+            serializer = ImageRotateRequest.serializer(),
+        )
+    }
+
     suspend fun properties(rootId: Long, path: String): FileProperties {
         val response = getJson(
             path = "properties",
@@ -1157,6 +1206,15 @@ class FileHubApi(
                     width = image.width,
                     height = image.height,
                     format = image.format,
+                    colorSpace = image.colorSpace,
+                    pages = image.pages,
+                    hasAlpha = image.hasAlpha,
+                    bitDepth = image.bitDepth,
+                    rotatable = image.rotatable,
+                    animated = image.animated,
+                    panorama = image.panorama,
+                    rawPreview = image.rawPreview,
+                    serverPreview = image.serverPreview,
                     exif = image.exif.orEmpty().mapValues { (_, value) ->
                         (value as? JsonPrimitive)?.content ?: value.toString()
                     },

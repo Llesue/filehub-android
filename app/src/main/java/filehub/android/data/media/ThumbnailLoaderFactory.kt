@@ -1,7 +1,10 @@
 package filehub.android.data.media
 
 import android.content.Context
+import android.os.Build
 import coil3.ImageLoader
+import coil3.gif.AnimatedImageDecoder
+import coil3.gif.GifDecoder
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
@@ -48,6 +51,13 @@ class ThumbnailLoaderFactory(private val context: Context) {
         return ImageLoader.Builder(context)
             .components {
                 add(OkHttpNetworkFetcherFactory(callFactory = { client }))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    add(AnimatedImageDecoder.Factory())
+                } else {
+                    // API 26–27 can still play GIFs through Movie; animated WebP
+                    // remains a static first frame on those versions.
+                    add(GifDecoder.Factory())
+                }
             }
             .build()
     }

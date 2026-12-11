@@ -29,6 +29,7 @@ data class FileRoot(
     val online: Boolean? = null,
     val remoteOwnerName: String? = null,
     val remoteAvatarVersion: Long = 0,
+    val remoteAvatarKey: String? = null,
 ) {
     val isRemote: Boolean get() = kind == "remote"
 }
@@ -147,7 +148,24 @@ data class ImageProperties(
     val width: Int?,
     val height: Int?,
     val format: String?,
+    val colorSpace: String? = null,
+    val pages: Int? = null,
+    val hasAlpha: Boolean? = null,
+    val bitDepth: Int? = null,
+    val rotatable: Boolean = false,
+    val animated: Boolean = false,
+    val panorama: Boolean = false,
+    val rawPreview: Boolean = false,
+    val serverPreview: String? = null,
     val exif: Map<String, String>,
+)
+
+data class ImageCrop(
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    val scale: Double,
 )
 
 data class DirectoryListing(
@@ -221,8 +239,9 @@ internal fun detectKind(name: String, mimeType: String, isDir: Boolean): FileKin
         mime.startsWith("image/") -> FileKind.Image
         ext in setOf(
             "jpg", "jpeg", "png", "gif", "webp", "avif", "bmp", "ico", "tif", "tiff",
-            "heic", "heif", "jxl", "svg", "icns", "exr", "hdr", "tga", "cr2", "nef",
-            "arw", "dng",
+            "heic", "heif", "jxl", "svg", "icns", "exr", "hdr", "tga",
+            "cr2", "cr3", "nef", "nrw", "arw", "sr2", "srf", "raf", "dng",
+            "orf", "rw2", "rwl", "pef", "srw", "3fr", "iiq",
         ) -> FileKind.Image
         mime.startsWith("video/") -> FileKind.Video
         ext in setOf(

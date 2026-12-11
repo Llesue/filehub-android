@@ -384,6 +384,7 @@ class PhotoSyncWorker(
             )
         }
 
+        val batchStartedAt = System.currentTimeMillis()
         for ((index, photo) in photos.withIndex()) {
             val state = repo.runs.current(profileId, SyncRunKind.PHOTO)
             if (state == null || state.runId != run.runId || !state.syncPhase.isActive) {
@@ -414,6 +415,17 @@ class PhotoSyncWorker(
                     failed,
                     skipped,
                     bytesDone,
+                )
+            }
+            if (index > 0 && (
+                    index >= BATCH_MAX_FILES ||
+                        System.currentTimeMillis() - batchStartedAt >= BATCH_WINDOW_MS
+                    )
+            ) {
+                PhotoSyncScheduler.enqueueBatchContinuation(applicationContext, config)
+                return finishCompleted(
+                    repo, run, config, done, failed, skipped, uploaded, skippedFiles, renamed,
+                    bytesDone, continuation = true,
                 )
             }
 
@@ -644,17 +656,7 @@ class PhotoSyncWorker(
                     ),
                     SyncLogStore.LEVEL_ERROR,
                 )
-                repo.saveEntry(
-                    entry(
-                        profileId = profileId,
-                        photo = photo,
-                        remoteDir = remoteDir(config, photo),
-                        remoteName = existing?.remotePath?.substringAfterLast('/') ?: photo.name,
-                        status = STATUS_ERROR,
-                        error = failure,
-                        bytesDone = existing?.bytesDone ?: 0,
-                    ),
-                )
+                savePhotoFailure(repo, profileId, config, photo, existing, failure)
                 if (error.statusCode == 401 || error.statusCode == 403 || error.code == "QUOTA_EXCEEDED") {
                     val reason = if (error.statusCode == 401) {
                         SyncBlockReason.AUTH_FAILED
@@ -688,17 +690,7 @@ class PhotoSyncWorker(
                     ),
                     SyncLogStore.LEVEL_ERROR,
                 )
-                repo.saveEntry(
-                    entry(
-                        profileId = profileId,
-                        photo = photo,
-                        remoteDir = remoteDir(config, photo),
-                        remoteName = existing?.remotePath?.substringAfterLast('/') ?: photo.name,
-                        status = STATUS_ERROR,
-                        error = failure,
-                        bytesDone = existing?.bytesDone ?: 0,
-                    ),
-                )
+                savePhotoFailure(repo, profileId, config, photo, existing, failure)
             }
             bytesDone = baseBytes + photo.size
             if ((done + failed) % 25 == 0) {
@@ -974,6 +966,35 @@ class PhotoSyncWorker(
         return listOf(base, album).filter { it.isNotEmpty() }.joinToString("/")
     }
 
+    private suspend fun savePhotoFailure(
+        repo: PhotoSyncRepository,
+        profileId: String,
+        config: PhotoSyncConfigEntity,
+        photo: MediaPhoto,
+        existing: PhotoSyncEntryEntity?,
+        failure: String,
+    ) {
+        val current = repo.entry(profileId, photo.signature) ?: existing
+        val fallback = entry(
+            profileId = profileId,
+            photo = photo,
+            remoteDir = remoteDir(config, photo),
+            remoteName = current?.remotePath?.substringAfterLast('/') ?: photo.name,
+            status = STATUS_ERROR,
+            error = failure,
+            bytesDone = current?.bytesDone ?: 0,
+            uploadId = current?.uploadId,
+            remotePath = current?.remotePath,
+        )
+        repo.saveEntry(
+            (current ?: fallback).copy(
+                status = STATUS_ERROR,
+                error = failure,
+                updatedAt = now(),
+            ),
+        )
+    }
+
     private fun entry(
         profileId: String,
         photo: MediaPhoto,
@@ -1033,6 +1054,7 @@ class PhotoSyncWorker(
         skippedFiles: Int,
         renamed: Int,
         bytesDone: Long,
+        continuation: Boolean = false,
     ): Result {
         val result = buildString {
             append(applicationContext.getString(R.string.photo_sync_result, done, done + failed))
@@ -1045,6 +1067,14 @@ class PhotoSyncWorker(
             applicationContext.resources.getQuantityString(R.plurals.sync_failed_count, failed, failed)
         } else {
             null
+        }
+        if (continuation) {
+            repo.logs.log(
+                config.profileId,
+                SyncRunKind.PHOTO,
+                applicationContext.getString(R.string.sync_log_batch_checkpoint, done + failed),
+                SyncLogStore.LEVEL_START,
+            )
         }
         repo.updateOutcome(config.profileId, now(), result, error)
         val total = run.total.takeIf { it > 0 } ?: (done + failed + skipped)
@@ -1068,6 +1098,9 @@ class PhotoSyncWorker(
             }
             if (failed > 0) {
                 add(applicationContext.getString(R.string.sync_brief_failed, failed))
+            }
+            if (continuation) {
+                add(applicationContext.getString(R.string.sync_batch_progress, done + failed))
             }
         }.joinToString("\n")
         repo.logs.log(
@@ -1330,5 +1363,7 @@ class PhotoSyncWorker(
         private const val UPLOAD_CHUNK = 4L * 1024 * 1024
         private const val NOTIFY_INTERVAL_MS = 800L
         private const val FULL_SCAN_INTERVAL_SECONDS = 7L * 24 * 60 * 60
+        private const val BATCH_MAX_FILES = 100
+        private const val BATCH_WINDOW_MS = 5L * 60 * 1000
     }
 }

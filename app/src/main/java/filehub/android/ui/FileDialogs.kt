@@ -27,8 +27,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import kotlin.math.sqrt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -170,7 +174,9 @@ import androidx.media3.ui.PlayerView
 import filehub.android.R
 import filehub.android.core.model.FileEntry
 import filehub.android.core.model.FileKind
+import filehub.android.core.model.ImageCrop
 import filehub.android.data.api.DeleteItemDto
+import filehub.android.data.api.ImageInfoDto
 import filehub.android.data.api.DeletePreviewDto
 import filehub.android.data.api.TextFileDto
 
@@ -474,6 +480,8 @@ fun PreviewDialog(
     imageUrlFor: (FileEntry) -> String?,
     thumbnailUrlFor: (FileEntry) -> String?,
     downloadUrlFor: (FileEntry) -> String?,
+    imageInfo: ImageInfoDto? = null,
+    cropUrlFor: ((FileEntry, ImageCrop) -> String?)? = null,
     text: TextFileDto?,
     pdfFile: File?,
     loading: Boolean,
@@ -535,6 +543,12 @@ fun PreviewDialog(
         rememberPagerState(initialPage = initialPage, pageCount = { pages.size })
     }
     val currentEntry = pages.getOrElse(pagerState.currentPage) { entry }
+    val showOriginalControl = !isAnimatedPreview(currentEntry) &&
+        !supportsHighResCrop(currentEntry, imageInfo)
+
+    LaunchedEffect(showOriginalControl) {
+        if (!showOriginalControl) showOriginal = false
+    }
 
     LaunchedEffect(pages.size) {
         if (pagerState.currentPage > pages.lastIndex) {
@@ -631,6 +645,8 @@ fun PreviewDialog(
                     imageUrlFor = imageUrlFor,
                     thumbnailUrlFor = thumbnailUrlFor,
                     downloadUrlFor = downloadUrlFor,
+                    imageInfo = imageInfo,
+                    cropUrlFor = cropUrlFor,
                     text = text,
                     pdfFile = pdfFile,
                     loading = loading,
@@ -639,6 +655,7 @@ fun PreviewDialog(
                     contentColor = contentColor,
                     playerFactory = playerFactory,
                     original = showOriginal && entry.kind == FileKind.Image,
+                    showOriginalControl = showOriginalControl,
                     onOriginalError = { originalError = true },
                     pagerEnabled = !zoomed,
                     onZoomChanged = { zoomed = it },
@@ -689,7 +706,7 @@ fun PreviewDialog(
                         scrim = true,
                     )
                 }
-                if (entry.kind == FileKind.Image) {
+                if (entry.kind == FileKind.Image && showOriginalControl) {
                     AnimatedVisibility(
                         visible = !imageFullscreen,
                         enter = fadeIn(tween(160)),
@@ -782,6 +799,8 @@ fun PreviewDialog(
                             imageUrlFor = imageUrlFor,
                             thumbnailUrlFor = thumbnailUrlFor,
                             downloadUrlFor = downloadUrlFor,
+                            imageInfo = imageInfo,
+                            cropUrlFor = cropUrlFor,
                             text = text,
                             pdfFile = pdfFile,
                             loading = loading,
@@ -790,6 +809,7 @@ fun PreviewDialog(
                             contentColor = contentColor,
                             playerFactory = playerFactory,
                             original = false,
+                            showOriginalControl = showOriginalControl,
                             onOriginalError = {},
                             pagerEnabled = false,
                             onZoomChanged = {},
@@ -933,6 +953,8 @@ private fun PreviewBody(
     imageUrlFor: (FileEntry) -> String?,
     thumbnailUrlFor: (FileEntry) -> String?,
     downloadUrlFor: (FileEntry) -> String?,
+    imageInfo: ImageInfoDto? = null,
+    cropUrlFor: ((FileEntry, ImageCrop) -> String?)? = null,
     text: TextFileDto?,
     pdfFile: File?,
     loading: Boolean,
@@ -941,6 +963,7 @@ private fun PreviewBody(
     contentColor: Color,
     playerFactory: () -> ExoPlayer?,
     original: Boolean,
+    showOriginalControl: Boolean,
     onOriginalError: () -> Unit,
     pagerEnabled: Boolean,
     onZoomChanged: (Boolean) -> Unit,
@@ -993,12 +1016,28 @@ private fun PreviewBody(
                         } else {
                             imageUrlFor(page) ?: downloadUrlFor(page)
                         }
+                        val pageInfo = if (
+                            page.name == entry.name && page.modified == entry.modified
+                        ) {
+                            imageInfo
+                        } else {
+                            null
+                        }
+                        val sourceSize = cropSourceSize(pageInfo)
+                        val cropAvailable = !original && supportsHighResCrop(page, pageInfo)
                         ZoomableImage(
                             url = fullUrl.orEmpty(),
                             thumbnailUrl = if (original) null else thumbnailUrlFor(page),
                             imageLoader = imageLoader,
                             resetSignal = pagerState.currentPage,
                             fullSize = original,
+                            sourceSize = sourceSize,
+                            cropAvailable = cropAvailable,
+                            cropUrlFor = if (original) {
+                                null
+                            } else {
+                                { crop -> cropUrlFor?.invoke(page, crop) }
+                            },
                             onScaleChanged = onZoomChanged,
                             onLongPress = onLongPress,
                             onTap = onImageTap,
@@ -2117,6 +2156,9 @@ private fun ZoomableImage(
     imageLoader: ImageLoader,
     resetSignal: Any?,
     fullSize: Boolean,
+    sourceSize: IntSize? = null,
+    cropAvailable: Boolean = false,
+    cropUrlFor: ((ImageCrop) -> String?)? = null,
     onScaleChanged: (Boolean) -> Unit,
     onLongPress: () -> Unit,
     onTap: () -> Unit,
@@ -2134,6 +2176,10 @@ private fun ZoomableImage(
     var imageSize by remember(url) { mutableStateOf(IntSize.Zero) }
     var loaded by remember(url) { mutableStateOf(false) }
     var failed by remember(url) { mutableStateOf(false) }
+    var cropUrl by remember(url) { mutableStateOf<String?>(null) }
+    var cropBaseOffset by remember(url) { mutableStateOf(Offset.Zero) }
+    var cropBaseScale by remember(url) { mutableFloatStateOf(1f) }
+    val currentCropUrlFor by rememberUpdatedState(cropUrlFor)
     val imageAlpha by animateFloatAsState(
         targetValue = if (loaded) 1f else 0f,
         animationSpec = tween(200),
@@ -2151,7 +2197,42 @@ private fun ZoomableImage(
         zoomJob?.cancel()
         scale = 1f
         offset = Offset.Zero
+        cropUrl = null
+        cropBaseOffset = Offset.Zero
+        cropBaseScale = 1f
         onScaleChanged(false)
+    }
+
+    LaunchedEffect(scale, offset, containerSize, sourceSize, url, fullSize) {
+        val sameScale = cropUrl != null && kotlin.math.abs(scale - cropBaseScale) < 0.001f
+        if (!sameScale) {
+            cropUrl = null
+        }
+        if (fullSize || sourceSize == null || scale < 1.5f || currentCropUrlFor == null) {
+            cropUrl = null
+            return@LaunchedEffect
+        }
+        // Keep the previous crop visible while panning at the same zoom; the
+        // overlay translates with the gesture and is replaced after it settles.
+        val requestedOffset = offset
+        val requestedScale = scale
+        delay(220)
+        val crop = visibleCrop(sourceSize, containerSize, requestedScale, requestedOffset)
+            ?: return@LaunchedEffect
+        val next = currentCropUrlFor?.invoke(crop) ?: return@LaunchedEffect
+        if (next != cropUrl) {
+            // Preload before swapping so the old sharp crop stays on screen
+            // while the new viewport crop is decoded.
+            val request = ImageRequest.Builder(context)
+                .data(next)
+                .size(containerSize.width, containerSize.height)
+                .build()
+            if (imageLoader.execute(request) is SuccessResult) {
+                cropBaseOffset = requestedOffset
+                cropBaseScale = requestedScale
+                cropUrl = next
+            }
+        }
     }
 
     fun animateZoom(
@@ -2245,7 +2326,12 @@ private fun ZoomableImage(
                                 onScaleChanged(false)
                                 animateZoom(1f, Offset.Zero)
                             } else {
-                                val target = targetZoom(scale, imageSize, containerSize)
+                                val target = if (cropAvailable) {
+                                    trueSizeZoom(sourceSize, containerSize)
+                                        ?: targetZoom(scale, imageSize, containerSize)
+                                } else {
+                                    targetZoom(scale, imageSize, containerSize)
+                                }
                                 val center = Offset(
                                     containerSize.width / 2f,
                                     containerSize.height / 2f,
@@ -2280,7 +2366,7 @@ private fun ZoomableImage(
                                 val zoom = event.calculateZoom()
                                 val pan = event.calculatePan()
                                 val centroid = event.calculateCentroid(useCurrent = true)
-                                val newScale = (oldScale * zoom).coerceIn(1f, 8f)
+                                val newScale = (oldScale * zoom).coerceIn(1f, MAX_ZOOM)
                                 if (centroid != Offset.Unspecified && oldScale > 0f) {
                                     offset += (centroid - center - offset) * (1f - newScale / oldScale)
                                 }
@@ -2338,8 +2424,102 @@ private fun ZoomableImage(
                         translationY = offset.y,
                     ),
             )
+            cropUrl?.let { crop ->
+                val translation = if (kotlin.math.abs(scale - cropBaseScale) < 0.001f) {
+                    offset - cropBaseOffset
+                } else {
+                    Offset.Zero
+                }
+                AsyncImage(
+                    model = crop,
+                    imageLoader = imageLoader,
+                    contentDescription = null,
+                    contentScale = ContentScale.FillBounds,
+                    onError = { cropUrl = null },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
+                        .graphicsLayer(
+                            translationX = translation.x,
+                            translationY = translation.y,
+                        ),
+                )
+            }
         }
     }
+}
+
+private fun cropSourceSize(info: ImageInfoDto?): IntSize? {
+    val width = info?.displayWidth ?: info?.width
+    val height = info?.displayHeight ?: info?.height
+    return if (width != null && height != null && width > 0 && height > 0) {
+        IntSize(width, height)
+    } else {
+        null
+    }
+}
+
+private fun isAnimatedPreview(entry: FileEntry): Boolean =
+    entry.name.substringAfterLast('.', "").lowercase() in setOf("gif", "webp")
+
+private fun supportsHighResCrop(entry: FileEntry, info: ImageInfoDto?): Boolean {
+    if (!entry.readable || info?.previewable != true) return false
+    if (entry.name.substringAfterLast('.', "").lowercase() in setOf("avif", "gif", "webp")) {
+        return false
+    }
+    return cropSourceSize(info) != null
+}
+
+private fun visibleCrop(
+    source: IntSize,
+    container: IntSize,
+    scale: Float,
+    offset: Offset,
+): ImageCrop? {
+    if (source.width <= 0 || source.height <= 0 ||
+        container.width <= 0 || container.height <= 0 ||
+        scale < 1.5f
+    ) {
+        return null
+    }
+    val fit = min(
+        container.width.toFloat() / source.width,
+        container.height.toFloat() / source.height,
+    )
+    if (fit <= 0f) return null
+    val zoom = fit * scale
+    val displayedWidth = source.width * zoom
+    val displayedHeight = source.height * zoom
+    if (displayedWidth < container.width || displayedHeight < container.height) {
+        return null
+    }
+    val left = (container.width - displayedWidth) / 2f + offset.x
+    val top = (container.height - displayedHeight) / 2f + offset.y
+    val x = ((-left) / zoom).roundToInt().coerceIn(0, source.width - 1)
+    val y = ((-top) / zoom).roundToInt().coerceIn(0, source.height - 1)
+    val width = ceil(container.width / zoom).toInt().coerceIn(1, source.width - x)
+    val height = ceil(container.height / zoom).toInt().coerceIn(1, source.height - y)
+    val outputScale = min(
+        container.width.toDouble() / width,
+        container.height.toDouble() / height,
+    ).coerceIn(0.05, 4.0)
+    return ImageCrop(x, y, width, height, outputScale)
+}
+
+private const val MAX_ZOOM = 20f
+
+private fun trueSizeZoom(sourceSize: IntSize?, containerSize: IntSize): Float? {
+    if (sourceSize == null || sourceSize.width <= 0 || sourceSize.height <= 0 ||
+        containerSize.width <= 0 || containerSize.height <= 0
+    ) {
+        return null
+    }
+    val fit = min(
+        containerSize.width.toFloat() / sourceSize.width,
+        containerSize.height.toFloat() / sourceSize.height,
+    )
+    if (fit <= 0f) return null
+    return (1f / fit).coerceIn(1f, MAX_ZOOM)
 }
 
 private fun targetZoom(scale: Float, imageSize: IntSize, containerSize: IntSize): Float {
@@ -2353,7 +2533,7 @@ private fun targetZoom(scale: Float, imageSize: IntSize, containerSize: IntSize)
         containerSize.height.toFloat() / imageSize.height,
     )
     if (fit <= 0f) return 2f
-    return (1.5f / fit).coerceIn(1.5f, 8f)
+    return (1.5f / fit).coerceIn(1.5f, MAX_ZOOM)
 }
 
 private fun clampOffset(
@@ -2488,6 +2668,54 @@ fun ImagePropertiesSection(
             (image.format ?: fallbackFormat)?.takeIf { it.isNotBlank() }?.let { format ->
                 DetailLine(label = stringResource(R.string.image_format), value = format)
             }
+            image.colorSpace?.takeIf { it.isNotBlank() }?.let { colorSpace ->
+                DetailLine(
+                    label = stringResource(R.string.image_color_space),
+                    value = colorSpace,
+                )
+            }
+            image.pages?.takeIf { it > 1 }?.let { pages ->
+                DetailLine(
+                    label = stringResource(R.string.image_pages),
+                    value = pages.toString(),
+                )
+            }
+            image.hasAlpha?.let { hasAlpha ->
+                DetailLine(
+                    label = stringResource(R.string.image_alpha),
+                    value = stringResource(if (hasAlpha) R.string.image_yes else R.string.image_no),
+                )
+            }
+            image.bitDepth?.let { bitDepth ->
+                DetailLine(
+                    label = stringResource(R.string.image_bit_depth),
+                    value = "$bitDepth-bit",
+                )
+            }
+            if (image.rawPreview) {
+                DetailLine(
+                    label = stringResource(R.string.image_raw_preview),
+                    value = stringResource(R.string.image_yes),
+                )
+            }
+            image.serverPreview?.takeIf { it.isNotBlank() }?.let { preview ->
+                DetailLine(
+                    label = stringResource(R.string.image_server_preview),
+                    value = preview,
+                )
+            }
+            if (image.panorama) {
+                DetailLine(
+                    label = stringResource(R.string.image_panorama),
+                    value = stringResource(R.string.image_yes),
+                )
+            }
+            if (image.animated) {
+                DetailLine(
+                    label = stringResource(R.string.image_animated),
+                    value = stringResource(R.string.image_yes),
+                )
+            }
             Text(
                 text = stringResource(R.string.image_exif),
                 style = MaterialTheme.typography.labelLarge,
@@ -2589,6 +2817,9 @@ fun ImageActionsDialog(
     properties: filehub.android.core.model.FileProperties?,
     loading: Boolean,
     error: String?,
+    canRotate: Boolean = false,
+    onRotateLeft: () -> Unit = {},
+    onRotateRight: () -> Unit = {},
     onDownload: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -2611,6 +2842,19 @@ fun ImageActionsDialog(
                     fallbackFormat = entry.mimeType,
                     onRetry = null,
                 )
+                if (canRotate) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        TextButton(onClick = onRotateLeft, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.image_rotate_left))
+                        }
+                        TextButton(onClick = onRotateRight, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.image_rotate_right))
+                        }
+                    }
+                }
             }
         },
         confirmButton = {

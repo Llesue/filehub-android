@@ -79,6 +79,21 @@ Notes collected while building the Android client. Paths are relative to
 - A request that changes nothing returns `404`; send only changed fields.
 
 ## Media
+- Server 0.3.2 adds `GET /fs/image-info?root&path` with `width`, `height`,
+  `display_width`, `display_height`, `pixels`, `limit`, `previewable`,
+  `reason` and optional `pages`. Android uses the display dimensions for
+  high-resolution crops.
+- `GET /thumb` accepts `page` and `panorama`; transparent previews are PNG.
+- `GET /thumb/crop?root&path&x&y&w&h&scale&page&tiles=0` returns a
+  high-resolution viewport crop. Coordinates are in the EXIF-oriented source
+  image; local roots only. `tiles=0` avoids starting a tile build on mobile.
+- `POST /fs/image-rotate` with `{root,path,direction}` (`cw`/`ccw`) rewrites
+  JPEG/TIFF EXIF orientation; local roots only.
+- `/properties` image objects add `color_space`, `pages`, `has_alpha`,
+  `bit_depth`, `rotatable`, `animated`, `panorama`, `raw_preview` and
+  `server_preview`.
+- `/remote/mounts` returns `avatar_key`; Android uses it as the avatar URL
+  cache identity because the server's avatar cache is now `no-store`.
 
 - `GET /media/audio-info?root&path` returns `ffmpeg`, `tracks`,
   `default_track`, `has_supported_track`. Tracks include `index`, `codec`,

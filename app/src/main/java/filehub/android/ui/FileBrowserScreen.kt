@@ -1608,6 +1608,8 @@ fun FileBrowserScreen(
             imageUrlFor = viewModel::previewImageUrl,
             thumbnailUrlFor = viewModel::thumbnailUrl,
             downloadUrlFor = viewModel::downloadUrl,
+            imageInfo = state.previewImageInfo,
+            cropUrlFor = viewModel::previewCropUrl,
             text = state.textPreview,
             pdfFile = state.pdfPreviewFile,
             loading = state.previewLoading,
@@ -1654,6 +1656,20 @@ fun FileBrowserScreen(
                 properties = state.properties,
                 loading = state.propertiesLoading,
                 error = state.propertiesError,
+                canRotate = !state.readOnly &&
+                    state.root?.isRemote != true &&
+                    entry.writable &&
+                    state.properties?.image?.rotatable == true,
+                onRotateLeft = {
+                    viewModel.rotatePreview(entry, clockwise = false)
+                    imageMenu = false
+                    viewModel.clearProperties()
+                },
+                onRotateRight = {
+                    viewModel.rotatePreview(entry, clockwise = true)
+                    imageMenu = false
+                    viewModel.clearProperties()
+                },
                 onDownload = {
                     requestNotificationPermission()
                     viewModel.enqueueDownload(entry)

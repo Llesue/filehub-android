@@ -9,6 +9,7 @@ internal object SyncText {
         "manual" -> context.getString(R.string.sync_trigger_manual)
         "catchup" -> context.getString(R.string.sync_trigger_catchup)
         "wifi" -> context.getString(R.string.sync_trigger_wifi)
+        "batch" -> context.getString(R.string.sync_trigger_batch)
         else -> context.getString(R.string.sync_trigger_periodic)
     }
 

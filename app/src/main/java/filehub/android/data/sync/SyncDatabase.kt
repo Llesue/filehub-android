@@ -84,6 +84,7 @@ data class FolderSyncConfigEntity(
     val lastResult: String? = null,
     val lastError: String? = null,
     val pendingCount: Int = 0,
+    @ColumnInfo(defaultValue = "0") val lastFullScanAt: Long = 0,
 )
 
 @Entity(tableName = "folder_sync_entries", primaryKeys = ["profileId", "relativePath"])
@@ -218,11 +219,23 @@ interface FolderSyncDao {
     @Query("UPDATE folder_sync_config SET enabled = :enabled WHERE profileId = :profileId")
     suspend fun setEnabled(profileId: String, enabled: Boolean)
 
+    @Query(
+        "UPDATE folder_sync_config SET lastFullScanAt = :lastFullScanAt " +
+            "WHERE profileId = :profileId",
+    )
+    suspend fun updateLastFullScan(profileId: String, lastFullScanAt: Long)
+
     @Query("DELETE FROM folder_sync_config WHERE profileId = :profileId")
     suspend fun clearConfig(profileId: String)
 
     @Query("SELECT * FROM folder_sync_entries WHERE profileId = :profileId")
     suspend fun entries(profileId: String): List<FolderSyncEntryEntity>
+
+    @Query(
+        "SELECT * FROM folder_sync_entries WHERE profileId = :profileId " +
+            "AND relativePath = :relativePath",
+    )
+    suspend fun entry(profileId: String, relativePath: String): FolderSyncEntryEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveEntry(entry: FolderSyncEntryEntity)
@@ -410,7 +423,7 @@ interface SyncLogDao {
         SyncRunEntity::class,
         SyncLogEntity::class,
     ],
-    version = 14,
+    version = 15,
     exportSchema = false,
 )
 abstract class SyncDatabase : RoomDatabase() {
@@ -422,6 +435,16 @@ abstract class SyncDatabase : RoomDatabase() {
     abstract fun syncLogDao(): SyncLogDao
 
     companion object {
+        /** Tracks weekly full content verification for folder sync. */
+        val MIGRATION_14_15: Migration = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE folder_sync_config ADD COLUMN lastFullScanAt " +
+                        "INTEGER NOT NULL DEFAULT 0",
+                )
+            }
+        }
+
         /** Moves old default browser states to newest-first without touching custom sorts. */
         val MIGRATION_13_14: Migration = object : Migration(13, 14) {
             override fun migrate(db: SupportSQLiteDatabase) {

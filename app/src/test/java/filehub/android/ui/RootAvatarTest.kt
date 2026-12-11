@@ -15,8 +15,22 @@ class RootAvatarTest {
         )
 
         assertEquals(
-            "https://example.com/api/v1/remote/mounts/42/avatar?v=7",
+            "https://example.com/api/v1/remote/mounts/42/avatar?k=7",
             remoteAvatarUrl("https://example.com/", root),
+        )
+    }
+
+    @Test
+    fun remoteAvatarUrlPrefersStableAvatarKey() {
+        val root = root(
+            kind = "remote",
+            mountId = 42,
+            remoteAvatarVersion = 7,
+        ).copy(remoteAvatarKey = "abc123")
+
+        assertEquals(
+            "https://example.com/api/v1/remote/mounts/42/avatar?k=abc123",
+            remoteAvatarUrl("https://example.com", root),
         )
     }
 

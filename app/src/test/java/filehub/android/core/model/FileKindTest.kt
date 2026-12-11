@@ -41,4 +41,16 @@ class FileKindTest {
         assertEquals(FileKind.Torrent, detectKind("linux.torrent", "", false))
         assertEquals(FileKind.File, detectKind("unknown.bin", "", false))
     }
+
+    @Test
+    fun rawFormatsAreImages() {
+        listOf(
+            "shot.cr2", "shot.cr3", "shot.nef", "shot.nrw", "shot.arw",
+            "shot.sr2", "shot.srf", "shot.raf", "shot.dng", "shot.orf",
+            "shot.rw2", "shot.rwl", "shot.pef", "shot.srw", "shot.3fr",
+            "shot.iiq",
+        ).forEach { name ->
+            assertEquals(name, FileKind.Image, detectKind(name, "", false))
+        }
+    }
 }

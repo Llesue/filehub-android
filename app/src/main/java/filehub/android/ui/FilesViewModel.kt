@@ -15,6 +15,7 @@ import filehub.android.core.rethrowIfCancellation
 import filehub.android.core.model.FileEntry
 import filehub.android.core.model.FileKind
 import filehub.android.core.model.FileProperties
+import filehub.android.core.model.ImageCrop
 import filehub.android.core.model.FileRoot
 import filehub.android.core.model.FileSort
 import filehub.android.core.model.ServerProfile
@@ -31,6 +32,7 @@ import filehub.android.data.api.TextFileDto
 import filehub.android.data.media.MediaPlayerFactory
 import filehub.android.data.media.PreviewDownloader
 import filehub.android.data.api.AudioInfoDto
+import filehub.android.data.api.ImageInfoDto
 import filehub.android.data.api.ThumbStatusDto
 import filehub.android.data.playback.AudioPlayerController
 import filehub.android.data.playback.AudioTrack
@@ -45,6 +47,7 @@ import filehub.android.data.events.ServerEventNames
 import filehub.android.data.events.decodePayload
 import filehub.android.data.toUserMessage
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -127,6 +130,8 @@ data class FileBrowserState(
     val previewImagesPinned: Boolean = false,
     val previewVideos: List<FileEntry> = emptyList(),
     val previewSession: Long = 0,
+    val previewImageInfo: ImageInfoDto? = null,
+    val previewImageVersion: Int = 0,
     val previewAsText: Boolean = false,
     val textPreview: TextFileDto? = null,
     val previewEncoding: String? = null,
@@ -180,6 +185,7 @@ class FilesViewModel(
 
     private var loadJob: Job? = null
     private var navJob: Job? = null
+    private var imageInfoJob: Job? = null
     private var persistScrollJob: Job? = null
     private var uploadRefreshJob: Job? = null
     private var jobCompensationJob: Job? = null
@@ -720,6 +726,7 @@ class FilesViewModel(
                 previewImagesPinned = pinImages,
                 previewVideos = videos,
                 previewSession = it.previewSession + 1,
+                previewImageInfo = null,
                 previewAsText = false,
                 textPreview = null,
                 pdfPreviewFile = null,
@@ -729,6 +736,7 @@ class FilesViewModel(
             )
         }
         val path = if (current.path.isEmpty()) entry.name else "${current.path}/${entry.name}"
+        if (entry.kind == FileKind.Image) loadPreviewImageInfo(profile, root.id, entry, path)
         when {
             needsText -> viewModelScope.launch {
                 runCatching { repository.readText(profile, root.id, path) }
@@ -896,7 +904,100 @@ class FilesViewModel(
     }
 
     fun previewPage(entry: FileEntry) {
-        _state.update { it.copy(previewEntry = entry) }
+        _state.update { it.copy(previewEntry = entry, previewImageInfo = null) }
+        if (entry.kind == FileKind.Image) {
+            val current = _state.value
+            val profile = current.profile ?: return
+            val root = current.root ?: return
+            val path = if (current.path.isEmpty()) entry.name else "${current.path}/${entry.name}"
+            loadPreviewImageInfo(profile, root.id, entry, path)
+        }
+    }
+
+    private fun loadPreviewImageInfo(
+        profile: ServerProfile,
+        rootId: Long,
+        entry: FileEntry,
+        path: String,
+    ) {
+        imageInfoJob?.cancel()
+        imageInfoJob = viewModelScope.launch {
+            runCatching { repository.imageInfo(profile, rootId, path) }
+                .onSuccess { info ->
+                    _state.update { state ->
+                        val preview = state.previewEntry
+                        if (preview != null &&
+                            preview.name == entry.name &&
+                            preview.modified == entry.modified
+                        ) {
+                            state.copy(previewImageInfo = info)
+                        } else {
+                            state
+                        }
+                    }
+                }
+                .onFailure { error ->
+                    error.rethrowIfCancellation()
+                }
+        }
+    }
+
+    fun previewCropUrl(entry: FileEntry, crop: ImageCrop): String? {
+        val current = _state.value
+        val profile = current.profile ?: return null
+        val root = current.root ?: return null
+        if (root.isRemote) return null
+        if (entry.name.substringAfterLast('.', "").lowercase() in setOf("avif", "gif", "webp")) {
+            return null
+        }
+        val base = profile.baseUrl.toHttpUrlOrNull() ?: return null
+        val remotePath = if (current.path.isEmpty()) entry.name else "${current.path}/${entry.name}"
+        return base.newBuilder()
+            .addPathSegments("api/v1/thumb/crop")
+            .addQueryParameter("root", root.id.toString())
+            .addQueryParameter("path", remotePath)
+            .addQueryParameter("x", crop.x.toString())
+            .addQueryParameter("y", crop.y.toString())
+            .addQueryParameter("w", crop.width.toString())
+            .addQueryParameter("h", crop.height.toString())
+            .addQueryParameter("scale", String.format(Locale.US, "%.4f", crop.scale))
+            .addQueryParameter("tiles", "0")
+            .addQueryParameter("v", entry.modified.toString())
+            .addQueryParameter("n", _state.value.previewImageVersion.toString())
+            .build()
+            .toString()
+    }
+
+    fun rotatePreview(entry: FileEntry, clockwise: Boolean) {
+        val current = _state.value
+        val profile = current.profile ?: return
+        val root = current.root ?: return
+        if (root.isRemote || current.readOnly || !entry.writable) return
+        val path = if (current.path.isEmpty()) entry.name else "${current.path}/${entry.name}"
+        _state.update { it.copy(operationLoading = true, operationError = null) }
+        viewModelScope.launch {
+            runCatching { repository.rotateImage(profile, root.id, path, clockwise) }
+                .onSuccess {
+                    _state.update {
+                        it.copy(
+                            operationLoading = false,
+                            previewImageVersion = it.previewImageVersion + 1,
+                        )
+                    }
+                    refresh()
+                    loadProperties(entry)
+                    loadPreviewImageInfo(profile, root.id, entry, path)
+                }
+                .onFailure { error ->
+                    error.rethrowIfCancellation()
+                    _state.update {
+                        it.copy(
+                            operationLoading = false,
+                            operationError = error.toUserMessage(application),
+                        )
+                    }
+                }
+        }
     }
 
     private suspend fun ensureToken(profile: ServerProfile): String? {
@@ -905,12 +1006,14 @@ class FilesViewModel(
     }
 
     fun closePreview() {
+        imageInfoJob?.cancel()
         _state.update {
             it.copy(
                 previewEntry = null,
                 previewImages = emptyList(),
                 previewImagesPinned = false,
                 previewVideos = emptyList(),
+                previewImageInfo = null,
                 previewAsText = false,
                 textPreview = null,
                 previewEncoding = null,
@@ -1763,6 +1866,18 @@ class FilesViewModel(
         val root = current.root ?: return null
         val base = profile.baseUrl.toHttpUrlOrNull() ?: return null
         val remotePath = if (current.path.isEmpty()) entry.name else "${current.path}/${entry.name}"
+        val extension = entry.name.substringAfterLast('.', "").lowercase()
+        if (extension in setOf("gif", "webp") && entry.size <= ANIMATED_PREVIEW_MAX_BYTES) {
+            return base.newBuilder()
+                .addPathSegments("api/v1/download")
+                .addQueryParameter("root", root.id.toString())
+                .addQueryParameter("path", remotePath)
+                .addQueryParameter("inline", "true")
+                .addQueryParameter("v", entry.modified.toString())
+                .addQueryParameter("n", _state.value.previewImageVersion.toString())
+                .build()
+                .toString()
+        }
         return base.newBuilder()
             .addPathSegments("api/v1/thumb")
             .addQueryParameter("root", root.id.toString())
@@ -1774,6 +1889,7 @@ class FilesViewModel(
                 "r",
                 (_state.value.thumbVersions["$remotePath:${entry.modified}"] ?: 0).toString(),
             )
+            .addQueryParameter("n", _state.value.previewImageVersion.toString())
             .build()
             .toString()
     }
@@ -1962,6 +2078,7 @@ class FilesViewModel(
 
     companion object {
         const val MAX_TEXT_EDIT_BYTES = 2L * 1024 * 1024
+        private const val ANIMATED_PREVIEW_MAX_BYTES = 64L * 1024 * 1024
 
         /**
          * Local roots scan the directory on demand; poll for up to roughly a

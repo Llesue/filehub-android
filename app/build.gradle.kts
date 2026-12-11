@@ -27,8 +27,8 @@ android {
         applicationId = "filehub.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "0.2.0"
+        versionCode = 17
+        versionName = "0.2.1"
 
         vectorDrawables.useSupportLibrary = true
     }
@@ -128,6 +128,7 @@ dependencies {
 
     implementation(libs.coil.compose)
     implementation(libs.coil.network.okhttp)
+    implementation(libs.coil.gif)
 
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)

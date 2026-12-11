@@ -97,5 +97,7 @@ internal fun remoteAvatarUrl(baseUrl: String?, root: FileRoot): String? {
     if (!root.isRemote || baseUrl.isNullOrBlank()) return null
     if (root.remoteAvatarVersion <= 0) return null
     val mountId = root.mountId ?: return null
-    return "${baseUrl.trimEnd('/')}/api/v1/remote/mounts/$mountId/avatar?v=${root.remoteAvatarVersion}"
+    val identity = root.remoteAvatarKey?.takeIf { it.isNotBlank() }
+        ?: root.remoteAvatarVersion.toString()
+    return "${baseUrl.trimEnd('/')}/api/v1/remote/mounts/$mountId/avatar?k=$identity"
 }

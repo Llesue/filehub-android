@@ -57,11 +57,18 @@ class FolderSyncRepository(
             // misreport every file as changed on the next run.
             dao.clearEntries(config.profileId)
         }
-        dao.saveConfig(config)
-        if (config.enabled) {
-            FolderSyncScheduler.schedulePeriodic(context, config)
+        val merged = config.copy(
+            lastRunAt = previous?.lastRunAt,
+            lastResult = previous?.lastResult,
+            lastError = previous?.lastError,
+            pendingCount = previous?.pendingCount ?: 0,
+            lastFullScanAt = if (targetChanged) 0 else previous?.lastFullScanAt ?: 0,
+        )
+        dao.saveConfig(merged)
+        if (merged.enabled) {
+            FolderSyncScheduler.schedulePeriodic(context, merged)
         } else {
-            FolderSyncScheduler.cancelPeriodic(context, config.profileId)
+            FolderSyncScheduler.cancelPeriodic(context, merged.profileId)
         }
     }
 
@@ -85,6 +92,9 @@ class FolderSyncRepository(
             FolderSyncScheduler.cancelPeriodic(context, profileId)
         }
     }
+
+    suspend fun updateLastFullScan(profileId: String, lastFullScanAt: Long) =
+        dao.updateLastFullScan(profileId, lastFullScanAt)
 
     suspend fun updateOutcome(
         profileId: String,
@@ -139,6 +149,9 @@ class FolderSyncRepository(
     suspend fun cancel(profileId: String) = FolderSyncScheduler.cancelAll(context, profileId)
 
     suspend fun entries(profileId: String): List<FolderSyncEntryEntity> = dao.entries(profileId)
+
+    suspend fun entry(profileId: String, relativePath: String): FolderSyncEntryEntity? =
+        dao.entry(profileId, relativePath)
 
     suspend fun saveEntry(entry: FolderSyncEntryEntity) = dao.saveEntry(entry)
 
@@ -251,6 +264,7 @@ object FolderSyncScheduler {
     private fun periodicName(profileId: String) = "folder-sync-periodic-$profileId"
     private fun nowName(profileId: String) = "folder-sync-now-$profileId"
     private fun catchUpName(profileId: String) = "folder-sync-catchup-$profileId"
+    private fun batchName(profileId: String) = "folder-sync-batch-$profileId"
 
     fun schedulePeriodic(context: Context, config: FolderSyncConfigEntity) {
         val interval = scheduleIntervalMinutes(config.schedule)
@@ -327,6 +341,20 @@ object FolderSyncScheduler {
         )
     }
 
+    /** Continues a run that stopped at the 100-file/5-minute checkpoint. */
+    fun enqueueBatchContinuation(context: Context, config: FolderSyncConfigEntity) {
+        if (!config.enabled) return
+        val request = OneTimeWorkRequestBuilder<FolderSyncWorker>()
+            .setConstraints(constraints(config))
+            .setInputData(workDataOf("profileId" to config.profileId, "trigger" to "batch"))
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            batchName(config.profileId),
+            ExistingWorkPolicy.KEEP,
+            request,
+        )
+    }
+
     fun cancelPeriodic(context: Context, profileId: String) {
         WorkManager.getInstance(context).cancelUniqueWork(periodicName(profileId))
     }
@@ -335,6 +363,7 @@ object FolderSyncScheduler {
         WorkManager.getInstance(context).cancelUniqueWork(periodicName(profileId))
         WorkManager.getInstance(context).cancelUniqueWork(nowName(profileId))
         WorkManager.getInstance(context).cancelUniqueWork(catchUpName(profileId))
+        WorkManager.getInstance(context).cancelUniqueWork(batchName(profileId))
     }
 
     private fun constraints(config: FolderSyncConfigEntity): Constraints =

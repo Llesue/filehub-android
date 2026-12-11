@@ -15,21 +15,47 @@ data class LocalNode(
     val mtime: Long,
 )
 
+data class LocalScan(
+    val nodes: List<LocalNode>,
+    val complete: Boolean,
+)
+
 object SafScanner {
 
-    fun scan(context: Context, treeUri: Uri): Result<List<LocalNode>> = runCatching {
+    fun scan(context: Context, treeUri: Uri): Result<LocalScan> = runCatching {
         val root = DocumentFile.fromTreeUri(context, treeUri)
             ?: error("cannot open selected folder")
         val result = mutableListOf<LocalNode>()
-        walk(root, "", result, 0)
-        result
+        val complete = walk(root, "", result, 0)
+        LocalScan(result, complete)
     }
 
-    private fun walk(dir: DocumentFile, prefix: String, out: MutableList<LocalNode>, depth: Int) {
-        if (depth > 32 || out.size > 20_000) return
-        dir.listFiles().forEach { child ->
-            val name = child.name ?: return@forEach
-            if (name.startsWith(".")) return@forEach
+    /**
+     * Returns false when the tree was truncated or a provider could not list a
+     * directory. Callers must not propagate deletes from an incomplete scan.
+     */
+    private fun walk(
+        dir: DocumentFile,
+        prefix: String,
+        out: MutableList<LocalNode>,
+        depth: Int,
+    ): Boolean {
+        if (depth > MAX_DEPTH || out.size >= MAX_ENTRIES || !dir.canRead()) {
+            return false
+        }
+        val children = runCatching { dir.listFiles() }.getOrElse { return false }
+        var complete = true
+        for (child in children) {
+            if (out.size >= MAX_ENTRIES) {
+                complete = false
+                break
+            }
+            val name = child.name
+            if (name == null) {
+                complete = false
+                continue
+            }
+            if (name.startsWith(".")) continue
             val relative = if (prefix.isEmpty()) name else "$prefix/$name"
             val mtime = child.lastModified().coerceAtLeast(0) / 1000
             out += LocalNode(
@@ -40,8 +66,59 @@ object SafScanner {
                 size = if (child.isDirectory) 0 else child.length(),
                 mtime = mtime,
             )
-            if (child.isDirectory) walk(child, relative, out, depth + 1)
+            if (child.isDirectory && !walk(child, relative, out, depth + 1)) {
+                complete = false
+            }
         }
+        return complete
+    }
+
+    private const val MAX_DEPTH = 32
+    private const val MAX_ENTRIES = 20_000
+
+
+    /** Creates a hidden sibling file so a failed download cannot truncate the target. */
+    fun createTempFile(
+        context: Context,
+        treeUri: Uri,
+        relativePath: String,
+        mimeType: String,
+    ): Result<DocumentFile> = runCatching {
+        val parentPath = relativePath.substringBeforeLast('/', "")
+        val name = relativePath.substringAfterLast('/')
+        val parent = findOrCreateDir(context, treeUri, parentPath).getOrThrow()
+        val tempName = ".filehub-tmp-${System.nanoTime()}-$name"
+        parent.createFile(mimeType.ifBlank { "application/octet-stream" }, tempName)
+            ?: error("cannot create temporary file for $name")
+    }
+
+    /**
+     * Moves a fully downloaded temp file over the target. The old version is
+     * renamed aside first and restored when the final rename fails.
+     */
+    fun replaceFile(
+        context: Context,
+        treeUri: Uri,
+        temp: DocumentFile,
+        relativePath: String,
+    ): Result<DocumentFile> = runCatching {
+        val parentPath = relativePath.substringBeforeLast('/', "")
+        val name = relativePath.substringAfterLast('/')
+        val parent = findOrCreateDir(context, treeUri, parentPath).getOrThrow()
+        val target = parent.findFile(name)
+        if (target != null && target.isDirectory) error("$name is a directory")
+        if (target == null) {
+            if (!temp.renameTo(name)) error("cannot rename $name")
+            return@runCatching parent.findFile(name) ?: error("cannot read $name")
+        }
+        val backupName = ".filehub-old-${System.nanoTime()}-$name"
+        if (!target.renameTo(backupName)) error("cannot replace $name")
+        if (!temp.renameTo(name)) {
+            target.renameTo(name)
+            error("cannot rename $name")
+        }
+        target.delete()
+        parent.findFile(name) ?: error("cannot read $name")
     }
 
     fun findFile(context: Context, treeUri: Uri, relativePath: String): DocumentFile? {

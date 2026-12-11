@@ -173,6 +173,19 @@ class FilesRepository(
     suspend fun dirSize(profile: ServerProfile, rootId: Long, path: String): DirSizeDto =
         api(profile).dirSize(rootId, path)
 
+    suspend fun imageInfo(
+        profile: ServerProfile,
+        rootId: Long,
+        path: String,
+    ): filehub.android.data.api.ImageInfoDto = api(profile).imageInfo(rootId, path)
+
+    suspend fun rotateImage(
+        profile: ServerProfile,
+        rootId: Long,
+        path: String,
+        clockwise: Boolean,
+    ) = api(profile).rotateImage(rootId, path, clockwise)
+
     suspend fun properties(profile: ServerProfile, rootId: Long, path: String): FileProperties =
         api(profile).properties(rootId, path)
 
