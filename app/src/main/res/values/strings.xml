@@ -152,6 +152,16 @@
     <string name="search_title">Search</string>
     <string name="search_hint">Search filenames…</string>
     <string name="search_all">All locations</string>
+    <string name="search_current_folder">Current folder</string>
+    <string name="search_local_only">Local only</string>
+    <string name="search_remote_badge">Remote</string>
+    <string name="search_fallback_empty">No matches in this folder; showing all locations.</string>
+    <string name="search_fallback_offline">A remote folder is offline; showing available results.</string>
+    <string name="search_fallback_timeout">A remote folder timed out; showing available results.</string>
+    <string name="search_fallback_unsupported">This remote folder does not support scoped search; showing all locations.</string>
+    <string name="search_fallback_index">This folder is not indexed; showing available results.</string>
+    <string name="search_fallback_error">Some sources failed; showing available results.</string>
+    <string name="search_sources_unavailable">Some sources unavailable: %1$s</string>
     <string name="search_current">Current scope</string>
     <string name="search_kind_all">All</string>
     <string name="search_kind_image">Images</string>
@@ -332,6 +342,12 @@
     <string name="public_share_downloading">Download started</string>
     <string name="move_to">Move to</string>
     <string name="copy_to">Copy to</string>
+    <string name="action_move">Move</string>
+    <string name="action_copy">Copy</string>
+    <plurals name="transfer_selected_items">
+        <item quantity="one">%1$d item</item>
+        <item quantity="other">%1$d items</item>
+    </plurals>
     <string name="target_root">Target location</string>
     <string name="target_path">Target folder</string>
     <string name="context_details">Details</string>
@@ -554,10 +570,8 @@
     <string name="my_token_expiry_hint">You will need to sign in again after this date. It does not renew automatically.</string>
     <string name="directory_picker_title">Select folder</string>
     <string name="directory_picker_up">Go up</string>
-    <string name="directory_picker_manual">Type path</string>
-    <string name="directory_picker_manual_hint">Folder path</string>
-    <string name="directory_picker_go">Go</string>
     <string name="directory_picker_empty">No subfolders</string>
+    <string name="directory_picker_parent">Parent folder</string>
     <string name="directory_picker_load_more">Load more</string>
     <string name="directory_picker_new">New folder</string>
     <string name="directory_picker_select">Select this folder</string>

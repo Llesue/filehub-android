@@ -152,6 +152,16 @@
     <string name="search_title">搜索</string>
     <string name="search_hint">搜索文件名…</string>
     <string name="search_all">全部位置</string>
+    <string name="search_current_folder">当前目录</string>
+    <string name="search_local_only">仅本地</string>
+    <string name="search_remote_badge">远程</string>
+    <string name="search_fallback_empty">当前目录没有匹配，已显示全部位置。</string>
+    <string name="search_fallback_offline">有远程目录离线，已显示可用结果。</string>
+    <string name="search_fallback_timeout">有远程目录超时，已显示可用结果。</string>
+    <string name="search_fallback_unsupported">该远程目录不支持范围搜索，已显示全部位置。</string>
+    <string name="search_fallback_index">当前目录未建索引，已显示可用结果。</string>
+    <string name="search_fallback_error">部分来源搜索失败，已显示可用结果。</string>
+    <string name="search_sources_unavailable">部分来源不可用：%1$s</string>
     <string name="search_current">当前范围</string>
     <string name="search_kind_all">全部</string>
     <string name="search_kind_image">图片</string>
@@ -327,6 +337,12 @@
     <string name="public_share_downloading">已开始下载</string>
     <string name="move_to">移动到</string>
     <string name="copy_to">复制到</string>
+    <string name="action_move">移动</string>
+    <string name="action_copy">复制</string>
+    <plurals name="transfer_selected_items">
+        <item quantity="one">%1$d 项</item>
+        <item quantity="other">%1$d 项</item>
+    </plurals>
     <string name="target_root">目标位置</string>
     <string name="target_path">目标文件夹</string>
     <string name="context_details">详情</string>
@@ -548,12 +564,10 @@
     <string name="my_token_expiry_hint">到期后需要重新登录，不会自动续期。</string>
     <string name="directory_picker_title">选择目录</string>
     <string name="directory_picker_up">上一级</string>
-    <string name="directory_picker_manual">手动输入</string>
-    <string name="directory_picker_manual_hint">目录路径</string>
-    <string name="directory_picker_go">前往</string>
     <string name="directory_picker_empty">没有子目录</string>
+    <string name="directory_picker_parent">上一级</string>
     <string name="directory_picker_load_more">加载更多</string>
-    <string name="directory_picker_new">新建文件夹</string>
+    <string name="directory_picker_new">新建目录</string>
     <string name="directory_picker_select">选择此目录</string>
     <string name="preserve_mtime">保留修改时间</string>
     <string name="preserve_mtime_hint">关闭后复制或移动的文件使用当前时间。</string>

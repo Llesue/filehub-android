@@ -708,6 +708,7 @@ class FilesViewModel(
             entry.isMarkdown
         val needsPdf = entry.kind == FileKind.Pdf
         val needsMedia = entry.kind == FileKind.Video || entry.kind == FileKind.Audio
+        if (entry.kind == FileKind.Image) loadProperties(entry)
         val images = when {
             entry.kind != FileKind.Image -> emptyList()
             pinImages -> listOf(entry)
@@ -906,6 +907,7 @@ class FilesViewModel(
     fun previewPage(entry: FileEntry) {
         _state.update { it.copy(previewEntry = entry, previewImageInfo = null) }
         if (entry.kind == FileKind.Image) {
+            loadProperties(entry)
             val current = _state.value
             val profile = current.profile ?: return
             val root = current.root ?: return

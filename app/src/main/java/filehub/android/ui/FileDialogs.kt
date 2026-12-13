@@ -81,15 +81,18 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -130,6 +133,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -501,6 +505,9 @@ fun PreviewDialog(
     onDownload: () -> Unit,
     onShare: (() -> Unit)?,
     onDetails: () -> Unit,
+    canRotate: Boolean = false,
+    onRotateLeft: () -> Unit = {},
+    onRotateRight: () -> Unit = {},
     canDelete: Boolean = false,
     onDelete: () -> Unit = {},
     onVideoEnded: () -> Unit,
@@ -682,7 +689,7 @@ fun PreviewDialog(
                     PreviewTopBar(
                         entry = currentEntry,
                         contentColor = contentColor,
-                        showDetails = entry.kind == FileKind.Image,
+                        showMenu = entry.kind == FileKind.Image,
                         showDelete = canDelete &&
                             (entry.kind == FileKind.Image || entry.kind == FileKind.Video),
                         showOrientation = entry.kind == FileKind.Video && activity != null,
@@ -692,8 +699,12 @@ fun PreviewDialog(
                                 entry.kind == FileKind.Config ||
                                 entry.isMarkdown
                             ),
+                        canRotate = canRotate,
                         onEdit = onEdit ?: {},
                         onDetails = onLongPress,
+                        onDownload = onDownload,
+                        onRotateLeft = onRotateLeft,
+                        onRotateRight = onRotateRight,
                         onDelete = onDelete,
                         onToggleOrientation = {
                             activity?.requestedOrientation = if (landscape) {
@@ -835,7 +846,7 @@ fun PreviewDialog(
                             PreviewTopBar(
                                 entry = entry,
                                 contentColor = contentColor,
-                                showDetails = false,
+                                showMenu = false,
                                 showDelete = false,
                                 showOrientation = false,
                                 showEdit = false,
@@ -858,12 +869,16 @@ fun PreviewDialog(
 private fun PreviewTopBar(
     entry: FileEntry,
     contentColor: Color,
-    showDetails: Boolean,
+    showMenu: Boolean,
     showDelete: Boolean,
     showOrientation: Boolean,
     showEdit: Boolean,
+    canRotate: Boolean = false,
     onEdit: () -> Unit,
     onDetails: () -> Unit,
+    onDownload: () -> Unit = {},
+    onRotateLeft: () -> Unit = {},
+    onRotateRight: () -> Unit = {},
     onDelete: () -> Unit,
     onToggleOrientation: () -> Unit,
     onClose: () -> Unit,
@@ -912,6 +927,68 @@ private fun PreviewTopBar(
                 )
             }
         }
+        if (showMenu) {
+            var menuOpen by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menuOpen = true }) {
+                    Icon(
+                        Icons.Filled.MoreVert,
+                        contentDescription = stringResource(R.string.file_more),
+                        tint = contentColor,
+                    )
+                }
+                DropdownMenu(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false },
+                ) {
+                    CompactDropdownMenuItem(
+                        text = { Text(stringResource(R.string.preview_details)) },
+                        onClick = {
+                            menuOpen = false
+                            onDetails()
+                        },
+                    )
+                    CompactDropdownMenuItem(
+                        text = { Text(stringResource(R.string.preview_download)) },
+                        onClick = {
+                            menuOpen = false
+                            onDownload()
+                        },
+                    )
+                    if (canRotate) {
+                        CompactDropdownMenuItem(
+                            text = { Text(stringResource(R.string.image_rotate_left)) },
+                            onClick = {
+                                menuOpen = false
+                                onRotateLeft()
+                            },
+                        )
+                        CompactDropdownMenuItem(
+                            text = { Text(stringResource(R.string.image_rotate_right)) },
+                            onClick = {
+                                menuOpen = false
+                                onRotateRight()
+                            },
+                        )
+                    }
+                    if (showDelete) {
+                        HorizontalDivider()
+                        CompactDropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(R.string.action_delete),
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                        )
+                    }
+                }
+            }
+        }
         if (showEdit) {
             IconButton(onClick = onEdit) {
                 Icon(
@@ -921,16 +998,7 @@ private fun PreviewTopBar(
                 )
             }
         }
-        if (showDetails) {
-            IconButton(onClick = onDetails) {
-                Icon(
-                    Icons.Filled.MoreVert,
-                    contentDescription = stringResource(R.string.file_details),
-                    tint = contentColor,
-                )
-            }
-        }
-        if (showDelete) {
+        if (showDelete && !showMenu) {
             IconButton(onClick = onDelete) {
                 Icon(
                     Icons.Filled.Delete,
@@ -2659,97 +2727,99 @@ fun ImagePropertiesSection(
         }
         properties?.image != null -> {
             val image = properties.image
-            if (image.width != null && image.height != null) {
-                DetailLine(
-                    label = stringResource(R.string.image_dimensions),
-                    value = "${image.width} × ${image.height}",
-                )
-            }
-            (image.format ?: fallbackFormat)?.takeIf { it.isNotBlank() }?.let { format ->
-                DetailLine(label = stringResource(R.string.image_format), value = format)
-            }
-            image.colorSpace?.takeIf { it.isNotBlank() }?.let { colorSpace ->
-                DetailLine(
-                    label = stringResource(R.string.image_color_space),
-                    value = colorSpace,
-                )
-            }
-            image.pages?.takeIf { it > 1 }?.let { pages ->
-                DetailLine(
-                    label = stringResource(R.string.image_pages),
-                    value = pages.toString(),
-                )
-            }
-            image.hasAlpha?.let { hasAlpha ->
-                DetailLine(
-                    label = stringResource(R.string.image_alpha),
-                    value = stringResource(if (hasAlpha) R.string.image_yes else R.string.image_no),
-                )
-            }
-            image.bitDepth?.let { bitDepth ->
-                DetailLine(
-                    label = stringResource(R.string.image_bit_depth),
-                    value = "$bitDepth-bit",
-                )
-            }
-            if (image.rawPreview) {
-                DetailLine(
-                    label = stringResource(R.string.image_raw_preview),
-                    value = stringResource(R.string.image_yes),
-                )
-            }
-            image.serverPreview?.takeIf { it.isNotBlank() }?.let { preview ->
-                DetailLine(
-                    label = stringResource(R.string.image_server_preview),
-                    value = preview,
-                )
-            }
-            if (image.panorama) {
-                DetailLine(
-                    label = stringResource(R.string.image_panorama),
-                    value = stringResource(R.string.image_yes),
-                )
-            }
-            if (image.animated) {
-                DetailLine(
-                    label = stringResource(R.string.image_animated),
-                    value = stringResource(R.string.image_yes),
-                )
-            }
-            Text(
-                text = stringResource(R.string.image_exif),
-                style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.padding(top = 4.dp),
-            )
-            if (image.exif.isEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (image.width != null && image.height != null) {
+                    DetailLine(
+                        label = stringResource(R.string.image_dimensions),
+                        value = "${image.width} × ${image.height}",
+                    )
+                }
+                (image.format ?: fallbackFormat)?.takeIf { it.isNotBlank() }?.let { format ->
+                    DetailLine(label = stringResource(R.string.image_format), value = format)
+                }
+                image.colorSpace?.takeIf { it.isNotBlank() }?.let { colorSpace ->
+                    DetailLine(
+                        label = stringResource(R.string.image_color_space),
+                        value = colorSpace,
+                    )
+                }
+                image.pages?.takeIf { it > 1 }?.let { pages ->
+                    DetailLine(
+                        label = stringResource(R.string.image_pages),
+                        value = pages.toString(),
+                    )
+                }
+                image.hasAlpha?.let { hasAlpha ->
+                    DetailLine(
+                        label = stringResource(R.string.image_alpha),
+                        value = stringResource(if (hasAlpha) R.string.image_yes else R.string.image_no),
+                    )
+                }
+                image.bitDepth?.let { bitDepth ->
+                    DetailLine(
+                        label = stringResource(R.string.image_bit_depth),
+                        value = "$bitDepth-bit",
+                    )
+                }
+                if (image.rawPreview) {
+                    DetailLine(
+                        label = stringResource(R.string.image_raw_preview),
+                        value = stringResource(R.string.image_yes),
+                    )
+                }
+                image.serverPreview?.takeIf { it.isNotBlank() }?.let { preview ->
+                    DetailLine(
+                        label = stringResource(R.string.image_server_preview),
+                        value = preview,
+                    )
+                }
+                if (image.panorama) {
+                    DetailLine(
+                        label = stringResource(R.string.image_panorama),
+                        value = stringResource(R.string.image_yes),
+                    )
+                }
+                if (image.animated) {
+                    DetailLine(
+                        label = stringResource(R.string.image_animated),
+                        value = stringResource(R.string.image_yes),
+                    )
+                }
                 Text(
-                    text = stringResource(R.string.image_no_exif),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = stringResource(R.string.image_exif),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(top = 4.dp),
                 )
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    image.exif.forEach { (key, value) ->
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = exifLabel(key),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text(
-                                text = exifValue(key, value),
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 3,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1.4f),
-                            )
+                if (image.exif.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.image_no_exif),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        image.exif.forEach { (key, value) ->
+                            Row(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = exifLabel(key),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = exifValue(key, value),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1.4f),
+                                )
+                            }
                         }
                     }
                 }
@@ -2812,15 +2882,90 @@ private fun exifValue(key: String, value: String): String {
 }
 
 @Composable
-fun ImageActionsDialog(
+fun TransferConfirmDialog(
+    move: Boolean,
+    destination: String,
+    count: Int,
+    allowPreserveMtime: Boolean,
+    initialPreserveMtime: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (preserveMtime: Boolean) -> Unit,
+) {
+    var preserveMtime by remember(initialPreserveMtime) { mutableStateOf(initialPreserveMtime) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(stringResource(if (move) R.string.move_to else R.string.copy_to))
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = destination,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = pluralStringResource(
+                            R.plurals.transfer_selected_items,
+                            count,
+                            count,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (allowPreserveMtime) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { preserveMtime = !preserveMtime },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.preserve_mtime),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                            Text(
+                                text = stringResource(R.string.preserve_mtime_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.size(12.dp))
+                        Switch(
+                            checked = preserveMtime,
+                            onCheckedChange = { preserveMtime = it },
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(preserveMtime) }) {
+                Text(stringResource(if (move) R.string.action_move else R.string.action_copy))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+fun ImageDetailsDialog(
     entry: FileEntry,
     properties: filehub.android.core.model.FileProperties?,
     loading: Boolean,
     error: String?,
-    canRotate: Boolean = false,
-    onRotateLeft: () -> Unit = {},
-    onRotateRight: () -> Unit = {},
-    onDownload: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -2828,13 +2973,19 @@ fun ImageActionsDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.file_details)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(entry.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    Formatter.formatShortFileSize(context, entry.size),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        entry.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        Formatter.formatShortFileSize(context, entry.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 ImagePropertiesSection(
                     properties = properties,
                     loading = loading,
@@ -2842,27 +2993,9 @@ fun ImageActionsDialog(
                     fallbackFormat = entry.mimeType,
                     onRetry = null,
                 )
-                if (canRotate) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        TextButton(onClick = onRotateLeft, modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.image_rotate_left))
-                        }
-                        TextButton(onClick = onRotateRight, modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.image_rotate_right))
-                        }
-                    }
-                }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDownload) {
-                Text(stringResource(R.string.image_download))
-            }
-        },
-        dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.file_close))
             }
@@ -2888,7 +3021,7 @@ fun CompactDropdownMenuItem(
             horizontal = 12.dp,
             vertical = 4.dp,
         ),
-        modifier = Modifier.heightIn(min = 40.dp),
+        modifier = Modifier.heightIn(min = 48.dp),
     )
 }
 

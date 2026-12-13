@@ -10,7 +10,10 @@ import filehub.android.FileHubApplication
 import filehub.android.R
 import filehub.android.core.rethrowIfCancellation
 import filehub.android.core.model.FileKind
+import filehub.android.core.model.SearchPage
 import filehub.android.core.model.SearchResult
+import filehub.android.core.model.SearchSource
+import filehub.android.core.model.supportsServerVersion
 import filehub.android.data.FilesRepository
 import filehub.android.data.api.IndexStatusDto
 import filehub.android.data.SessionRepository
@@ -27,8 +30,14 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 data class SearchState(
     val query: String = "",
     val scopeRootId: Long? = null,
+    val scopePath: String = "",
+    val includeRemote: Boolean = true,
     val kind: String? = null,
     val results: List<SearchResult> = emptyList(),
+    val sources: List<SearchSource> = emptyList(),
+    val scopeIndexState: String? = null,
+    val fallback: Boolean = false,
+    val fallbackReason: String? = null,
     val loading: Boolean = false,
     val error: String? = null,
     val nextCursor: String? = null,
@@ -57,8 +66,15 @@ class SearchViewModel(
 
     private var job: Job? = null
 
-    fun setScope(rootId: Long?) {
-        _state.update { it.copy(scopeRootId = rootId) }
+    fun setScope(rootId: Long?, path: String = "") {
+        _state.update { it.copy(scopeRootId = rootId, scopePath = path.trim('/')) }
+        if (_state.value.query.isNotBlank()) {
+            search(_state.value.query)
+        }
+    }
+
+    fun setIncludeRemote(enabled: Boolean) {
+        _state.update { it.copy(includeRemote = enabled) }
         if (_state.value.query.isNotBlank()) {
             search(_state.value.query)
         }
@@ -86,33 +102,45 @@ class SearchViewModel(
         _state.update { it.copy(loading = true, error = null, searched = true) }
         job = viewModelScope.launch {
             runCatching {
-                val scope = _state.value.scopeRootId
-                if (scope == null) {
-                    filesRepository.searchAll(
-                        profile = profile,
-                        query = query,
-                        cursor = null,
-                        kind = _state.value.kind,
-                    )
-                } else {
+                val current = _state.value
+                val scope = current.scopeRootId
+                val scopedSearchSupported = supportsServerVersion(
+                    profile.serverVersion,
+                    "0.4.0",
+                )
+                if (scope != null && !scopedSearchSupported) {
                     filesRepository.search(
                         profile = profile,
                         rootId = scope,
                         query = query,
-                        kind = _state.value.kind,
-                    ) to null
+                        kind = current.kind,
+                    )
+                } else {
+                    filesRepository.searchAll(
+                        profile = profile,
+                        query = query,
+                        cursor = null,
+                        kind = current.kind,
+                        scopeRootId = scope,
+                        scopePath = current.scopePath,
+                        includeRemote = current.includeRemote,
+                    )
                 }
-            }.onSuccess { (results, cursor) ->
+            }.onSuccess { page ->
                 _state.update {
                     it.copy(
-                        results = results,
-                        nextCursor = cursor,
+                        results = page.results,
+                        nextCursor = page.nextCursor,
+                        sources = page.sources,
+                        scopeIndexState = page.scopeIndexState,
+                        fallback = page.fallback,
+                        fallbackReason = page.fallbackReason,
                         loading = false,
                         error = null,
                         selected = emptySet(),
                     )
                 }
-                if (results.isEmpty()) checkIndex()
+                if (page.results.isEmpty()) checkIndex()
             }.onFailure { error ->
                 _state.update {
                     it.copy(loading = false, error = error.toUserMessage(application))
@@ -141,8 +169,10 @@ class SearchViewModel(
     fun loadMore() {
         val current = _state.value
         val cursor = current.nextCursor ?: return
-        if (current.loading || current.scopeRootId != null) return
+        if (current.loading) return
         val profile = sessionRepository.state.value.active ?: return
+        val scopedSearchSupported = supportsServerVersion(profile.serverVersion, "0.4.0")
+        if (current.scopeRootId != null && !scopedSearchSupported) return
         _state.update { it.copy(loading = true) }
         viewModelScope.launch {
             runCatching {
@@ -151,12 +181,19 @@ class SearchViewModel(
                     query = current.query.trim(),
                     cursor = cursor,
                     kind = current.kind,
+                    scopeRootId = current.scopeRootId,
+                    scopePath = current.scopePath,
+                    includeRemote = current.includeRemote,
                 )
-            }.onSuccess { (results, next) ->
+            }.onSuccess { page ->
                 _state.update {
                     it.copy(
-                        results = it.results + results,
-                        nextCursor = next,
+                        results = it.results + page.results,
+                        nextCursor = page.nextCursor,
+                        sources = page.sources,
+                        scopeIndexState = page.scopeIndexState,
+                        fallback = page.fallback,
+                        fallbackReason = page.fallbackReason,
                         loading = false,
                     )
                 }
@@ -301,7 +338,9 @@ class SearchViewModel(
             ?: return
         _state.update { it.copy(indexLoading = true, indexError = null) }
         viewModelScope.launch {
-            runCatching { filesRepository.indexStatus(profile, rootId, "") }
+            runCatching {
+                filesRepository.indexStatus(profile, rootId, _state.value.scopePath)
+            }
                 .onSuccess { status ->
                     _state.update { it.copy(indexStatus = status, indexLoading = false) }
                 }
@@ -321,11 +360,18 @@ class SearchViewModel(
             ?: return
         _state.update { it.copy(indexLoading = true, indexError = null) }
         viewModelScope.launch {
-            runCatching { filesRepository.startIndex(profile, rootId, "", recursive = true) }
+            runCatching {
+                filesRepository.startIndex(
+                    profile,
+                    rootId,
+                    _state.value.scopePath,
+                    recursive = true,
+                )
+            }
                 .onSuccess {
                     repeat(60) {
                         val status = runCatching {
-                            filesRepository.indexStatus(profile, rootId, "")
+                            filesRepository.indexStatus(profile, rootId, _state.value.scopePath)
                         }.getOrNull()
                         if (status != null) {
                             _state.update { state -> state.copy(indexStatus = status) }

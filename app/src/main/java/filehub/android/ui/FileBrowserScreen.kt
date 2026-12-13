@@ -141,6 +141,17 @@ import filehub.android.ui.theme.FileHubFilePurple
 import filehub.android.ui.theme.FileHubFileRed
 import filehub.android.ui.theme.FileHubFileTeal
 
+private data class PendingTransfer(
+    val move: Boolean,
+    val rootId: Long,
+    val path: String,
+    val rootAlias: String,
+    val targets: List<FileEntry>?,
+    val count: Int,
+    val allowPreserveMtime: Boolean,
+    val initialPreserveMtime: Boolean,
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FileBrowserScreen(
@@ -177,6 +188,7 @@ fun FileBrowserScreen(
     var zipTargets by remember { mutableStateOf<List<FileEntry>?>(null) }
     var contextEntry by remember { mutableStateOf<FileEntry?>(null) }
     var imageMenu by remember { mutableStateOf(false) }
+    var pendingTransfer by remember { mutableStateOf<PendingTransfer?>(null) }
     LaunchedEffect(state.path) {
         contextEntry = null
     }
@@ -1358,21 +1370,43 @@ fun FileBrowserScreen(
             state = pickerState,
             viewModel = directoryPicker,
             onPick = { rootId, path ->
-                val targets = transferTargets
-                val preserveMtime = pickerState.preserveMtime
-                if (targets != null) {
-                    if (transferMove) {
-                        viewModel.moveEntries(targets, rootId, path, preserveMtime)
-                    } else {
-                        viewModel.copyEntries(targets, rootId, path, preserveMtime)
-                    }
-                } else if (transferMove) {
-                    viewModel.moveSelected(rootId, path, preserveMtime)
-                } else {
-                    viewModel.copySelected(rootId, path, preserveMtime)
-                }
+                pendingTransfer = PendingTransfer(
+                    move = transferMove,
+                    rootId = rootId,
+                    path = path,
+                    rootAlias = pickerState.rootAlias,
+                    targets = transferTargets,
+                    count = transferTargets?.size ?: state.selected.size,
+                    allowPreserveMtime = pickerState.showPreserveMtime,
+                    initialPreserveMtime = pickerState.preserveMtime,
+                )
                 transferTargets = null
                 directoryPicker.close()
+            },
+        )
+    }
+    pendingTransfer?.let { pending ->
+        TransferConfirmDialog(
+            move = pending.move,
+            destination = pending.rootAlias + ":/" + pending.path,
+            count = pending.count,
+            allowPreserveMtime = pending.allowPreserveMtime,
+            initialPreserveMtime = pending.initialPreserveMtime,
+            onDismiss = { pendingTransfer = null },
+            onConfirm = { preserveMtime ->
+                val targets = pending.targets
+                if (targets != null) {
+                    if (pending.move) {
+                        viewModel.moveEntries(targets, pending.rootId, pending.path, preserveMtime)
+                    } else {
+                        viewModel.copyEntries(targets, pending.rootId, pending.path, preserveMtime)
+                    }
+                } else if (pending.move) {
+                    viewModel.moveSelected(pending.rootId, pending.path, preserveMtime)
+                } else {
+                    viewModel.copySelected(pending.rootId, pending.path, preserveMtime)
+                }
+                pendingTransfer = null
             },
         )
     }
@@ -1639,6 +1673,19 @@ fun FileBrowserScreen(
                 null
             },
             onDetails = { viewModel.showDetails(entry) },
+            canRotate = entry.kind == FileKind.Image &&
+                !state.readOnly &&
+                state.root?.isRemote != true &&
+                entry.writable &&
+                state.properties?.image?.rotatable == true,
+            onRotateLeft = {
+                viewModel.rotatePreview(entry, clockwise = false)
+                viewModel.clearProperties()
+            },
+            onRotateRight = {
+                viewModel.rotatePreview(entry, clockwise = true)
+                viewModel.clearProperties()
+            },
             canDelete = !state.readOnly && entry.canDelete,
             onDelete = { viewModel.requestDeletePreview(entry) },
             onVideoEnded = {},
@@ -1651,31 +1698,11 @@ fun FileBrowserScreen(
     }
     if (imageMenu) {
         state.previewEntry?.let { entry ->
-            ImageActionsDialog(
+            ImageDetailsDialog(
                 entry = entry,
                 properties = state.properties,
                 loading = state.propertiesLoading,
                 error = state.propertiesError,
-                canRotate = !state.readOnly &&
-                    state.root?.isRemote != true &&
-                    entry.writable &&
-                    state.properties?.image?.rotatable == true,
-                onRotateLeft = {
-                    viewModel.rotatePreview(entry, clockwise = false)
-                    imageMenu = false
-                    viewModel.clearProperties()
-                },
-                onRotateRight = {
-                    viewModel.rotatePreview(entry, clockwise = true)
-                    imageMenu = false
-                    viewModel.clearProperties()
-                },
-                onDownload = {
-                    requestNotificationPermission()
-                    viewModel.enqueueDownload(entry)
-                    imageMenu = false
-                    viewModel.clearProperties()
-                },
                 onDismiss = {
                     imageMenu = false
                     viewModel.clearProperties()

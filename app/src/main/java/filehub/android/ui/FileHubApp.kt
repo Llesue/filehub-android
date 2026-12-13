@@ -56,6 +56,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.SystemClock
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalView
@@ -76,6 +77,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import filehub.android.FileHubApplication
 import filehub.android.R
 import filehub.android.data.ServerConnectionStatus
@@ -330,7 +332,16 @@ fun FileHubApp(viewModel: AppViewModel) {
                         onAddServer = { navController.navigate("addServer") },
                         onReauth = { id -> navController.navigate("reauth/$id") },
                         onRetry = viewModel::refreshRoots,
-                        onSearch = { rootId -> navController.navigate("search/${rootId ?: -1}") },
+                        onSearch = { rootId ->
+                            val path = if (rootId != null && browserState.root?.id == rootId) {
+                                browserState.path
+                            } else {
+                                ""
+                            }
+                            navController.navigate(
+                                "search/${rootId ?: -1}?path=${Uri.encode(path)}",
+                            )
+                        },
                         onPauseAudio = audioController::pauseForVideo,
                         onResumeAudio = audioController::resumeAfterVideo,
                         directoryPicker = directoryPickerViewModel,
@@ -531,14 +542,20 @@ fun FileHubApp(viewModel: AppViewModel) {
                     )
                 }
         }
-        composable("search/{rootId}") { entry ->
+        composable(
+            route = "search/{rootId}?path={path}",
+            arguments = listOf(navArgument("path") { defaultValue = "" }),
+        ) { entry ->
             val rootId = entry.arguments?.getString("rootId")?.toLongOrNull()?.takeIf { it >= 0 }
             val scopeAlias = rootId?.let { id -> session.roots.firstOrNull { it.id == id }?.alias }
+            val scopePath = entry.arguments?.getString("path").orEmpty()
             SearchScreen(
                 viewModel = searchViewModel,
                 scopeRootId = rootId,
                 scopeRootAlias = scopeAlias,
+                scopePath = scopePath,
                 rootAliases = session.roots.associate { it.id to it.alias },
+                remoteRootIds = session.roots.filter { it.isRemote }.map { it.id }.toSet(),
                 onBack = {
                     searchViewModel.reset()
                     navController.popBackStack()

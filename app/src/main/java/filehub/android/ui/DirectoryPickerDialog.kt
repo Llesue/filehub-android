@@ -8,27 +8,28 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,14 +40,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import filehub.android.R
 import filehub.android.core.model.FileEntry
 import filehub.android.core.model.FileKind
+import filehub.android.core.model.FileRoot
 
 @Composable
 fun DirectoryPickerDialog(
@@ -65,245 +68,31 @@ fun DirectoryPickerDialog(
         }
     }
 
-    AlertDialog(
+    androidx.compose.ui.window.Dialog(
         onDismissRequest = viewModel::close,
-        title = {
-            Column {
-                Text(stringResource(R.string.directory_picker_title))
-                Box {
-                    TextButton(
-                        onClick = { rootMenu = true },
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
-                    ) {
-                        Text(
-                            text = state.rootAlias + if (state.rootReadOnly) {
-                                " · " + stringResource(R.string.directory_picker_read_only_short)
-                            } else {
-                                ""
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    DropdownMenu(expanded = rootMenu, onDismissRequest = { rootMenu = false }) {
-                        state.roots.filter { it.online != false }.forEach { root ->
-                            CompactDropdownMenuItem(
-                                text = {
-                                    Text(
-                                        root.alias + when {
-                                            root.online == false -> " · " +
-                                                stringResource(R.string.directory_picker_offline)
-                                            root.readOnly -> " · " +
-                                                stringResource(R.string.directory_picker_read_only_short)
-                                            else -> ""
-                                        },
-                                    )
-                                },
-                                onClick = {
-                                    rootMenu = false
-                                    viewModel.switchRoot(root.id)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = viewModel::up, enabled = state.path.isNotEmpty()) {
-                        Icon(
-                            Icons.Filled.KeyboardArrowUp,
-                            contentDescription = stringResource(R.string.directory_picker_up),
-                        )
-                    }
-                    IconButton(onClick = viewModel::refresh, enabled = !state.loading) {
-                        Icon(
-                            Icons.Filled.Refresh,
-                            contentDescription = stringResource(R.string.common_refresh),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "/",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clickable { viewModel.navigate("") }
-                                .padding(horizontal = 3.dp, vertical = 2.dp),
-                        )
-                        val segments = state.path.split('/').filter { it.isNotEmpty() }
-                        segments.forEachIndexed { index, segment ->
-                            if (index > 0) {
-                                Text(
-                                    text = "/",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Text(
-                                text = segment,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (index == segments.lastIndex) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .clickable {
-                                        viewModel.navigate(
-                                            segments.take(index + 1).joinToString("/"),
-                                        )
-                                    }
-                                    .padding(horizontal = 3.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                    if (state.mode == DirectoryPickerMode.Sync) {
-                        TextButton(onClick = viewModel::toggleManual) {
-                            Text(stringResource(R.string.directory_picker_manual))
-                        }
-                    }
-                }
-
-                if (state.manualOpen && state.mode == DirectoryPickerMode.Sync) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedTextField(
-                            value = state.manualPath,
-                            onValueChange = viewModel::setManualPath,
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            placeholder = {
-                                Text(stringResource(R.string.directory_picker_manual_hint))
-                            },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                            keyboardActions = KeyboardActions(
-                                onGo = { viewModel.navigateManual() },
-                            ),
-                        )
-                        TextButton(onClick = viewModel::navigateManual) {
-                            Text(stringResource(R.string.directory_picker_go))
-                        }
-                    }
-                }
-
-                when {
-                    state.loading -> Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 160.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        CircularProgressIndicator(modifier = Modifier.size(26.dp))
-                    }
-                    state.error != null -> Text(
-                        text = state.error,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    state.directories.isEmpty() -> Text(
-                        text = stringResource(R.string.directory_picker_empty),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(vertical = 8.dp),
-                    )
-                    else -> LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                        items(state.directories, key = { it.name }) { directory ->
-                            DirectoryRow(
-                                entry = directory,
-                                onClick = {
-                                    val path = if (state.path.isEmpty()) {
-                                        directory.name
-                                    } else {
-                                        "${state.path}/${directory.name}"
-                                    }
-                                    viewModel.navigate(path)
-                                },
-                            )
-                        }
-                    }
-                }
-
-                if (state.nextCursor != null) {
-                    TextButton(onClick = viewModel::loadMore, enabled = !state.loadingMore) {
-                        if (state.loadingMore) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                            )
-                        } else {
-                            Text(stringResource(R.string.directory_picker_load_more))
-                        }
-                    }
-                }
-
-                if (!state.rootReadOnly) {
-                    TextButton(
-                        onClick = { newFolder = true },
-                        enabled = !state.loading,
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Spacer(Modifier.size(4.dp))
-                        Text(stringResource(R.string.directory_picker_new))
-                    }
-                }
-
-                if (state.mode == DirectoryPickerMode.MoveCopy && state.showPreserveMtime) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.preserve_mtime),
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Switch(
-                            checked = state.preserveMtime,
-                            onCheckedChange = viewModel::setPreserveMtime,
-                        )
-                    }
-                    Text(
-                        text = stringResource(R.string.preserve_mtime_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { viewModel.confirm(state.path) },
-                enabled = !state.loading && !state.checking && !state.creating &&
-                    !state.rootReadOnly,
-            ) {
-                if (state.checking || state.creating) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Text(stringResource(R.string.directory_picker_select))
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = viewModel::close) {
-                Text(stringResource(R.string.common_cancel))
-            }
-        },
-    )
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        Surface(
+            modifier = Modifier
+                .padding(24.dp)
+                .widthIn(max = 560.dp)
+                .fillMaxWidth(),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 3.dp,
+        ) {
+            DirectoryPickerContent(
+                state = state,
+                viewModel = viewModel,
+                rootMenu = rootMenu,
+                onRootMenu = { rootMenu = it },
+                onNewFolder = { newFolder = true },
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
 
     if (newFolder) {
         TextInputDialog(
@@ -349,12 +138,386 @@ fun DirectoryPickerDialog(
 }
 
 @Composable
+private fun DirectoryPickerContent(
+    state: DirectoryPickerState,
+    viewModel: DirectoryPickerViewModel,
+    rootMenu: Boolean,
+    onRootMenu: (Boolean) -> Unit,
+    onNewFolder: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val root = state.roots.firstOrNull { it.id == state.rootId }
+    Column(
+        modifier = modifier
+            .padding(horizontal = 20.dp)
+            .padding(top = 20.dp, bottom = 12.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.directory_picker_title),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+        )
+
+        Spacer(Modifier.height(4.dp))
+
+        RootSelector(
+            root = root,
+            state = state,
+            expanded = rootMenu,
+            onExpanded = onRootMenu,
+            onSelect = viewModel::switchRoot,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(Modifier.height(6.dp))
+
+        BreadcrumbBar(
+            state = state,
+            viewModel = viewModel,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        FolderList(
+            state = state,
+            viewModel = viewModel,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!state.rootReadOnly) {
+                TextButton(
+                    onClick = onNewFolder,
+                    enabled = !state.loading,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.size(4.dp))
+                    Text(stringResource(R.string.directory_picker_new))
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state.rootReadOnly) {
+                Text(
+                    text = stringResource(R.string.directory_picker_read_only),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            TextButton(
+                onClick = viewModel::close,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.common_cancel))
+            }
+            Spacer(Modifier.size(8.dp))
+            Button(
+                onClick = { viewModel.confirm(state.path) },
+                enabled = !state.loading && !state.checking && !state.creating &&
+                    !state.rootReadOnly,
+                modifier = Modifier.height(48.dp),
+            ) {
+                if (state.checking || state.creating) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Text(stringResource(R.string.directory_picker_select))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RootSelector(
+    root: FileRoot?,
+    state: DirectoryPickerState,
+    expanded: Boolean,
+    onExpanded: (Boolean) -> Unit,
+    onSelect: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { onExpanded(true) }
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (root != null) {
+                RootAvatar(
+                    root = root,
+                    avatarUrl = null,
+                    imageLoader = null,
+                    size = 22.dp,
+                )
+            }
+            Spacer(Modifier.size(8.dp))
+            Text(
+                text = state.rootAlias,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.size(2.dp))
+            Icon(
+                Icons.Filled.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.directory_picker_title),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { onExpanded(false) }) {
+            state.roots.filter { it.online != false }.forEach { item ->
+                CompactDropdownMenuItem(
+                    text = { Text(item.alias) },
+                    onClick = {
+                        onExpanded(false)
+                        onSelect(item.id)
+                    },
+                    leadingIcon = {
+                        RootAvatar(
+                            root = item,
+                            avatarUrl = null,
+                            imageLoader = null,
+                            size = 20.dp,
+                        )
+                    },
+                    trailingIcon = if (item.id == state.rootId) {
+                        {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BreadcrumbBar(
+    state: DirectoryPickerState,
+    viewModel: DirectoryPickerViewModel,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BreadcrumbSegment(
+                label = state.rootAlias,
+                current = state.path.isEmpty(),
+                onClick = { viewModel.navigate("") },
+            )
+            val segments = state.path.split('/').filter { it.isNotEmpty() }
+            segments.forEachIndexed { index, segment ->
+                Text(
+                    text = "/",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                BreadcrumbSegment(
+                    label = segment,
+                    current = index == segments.lastIndex,
+                    onClick = {
+                        viewModel.navigate(segments.take(index + 1).joinToString("/"))
+                    },
+                )
+            }
+            if (segments.isNotEmpty()) {
+                Text(
+                    text = "/",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BreadcrumbSegment(
+    label: String,
+    current: Boolean,
+    onClick: () -> Unit,
+) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.bodySmall,
+        color = if (current) {
+            MaterialTheme.colorScheme.onSurface
+        } else {
+            MaterialTheme.colorScheme.primary
+        },
+        maxLines = 1,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .heightIn(min = 44.dp)
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+    )
+}
+
+@Composable
+private fun FolderList(
+    state: DirectoryPickerState,
+    viewModel: DirectoryPickerViewModel,
+    modifier: Modifier = Modifier,
+) {
+    when {
+        state.loading -> Box(
+            modifier = modifier.heightIn(min = 96.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(26.dp))
+        }
+        state.error != null -> Column(
+            modifier = modifier
+                .heightIn(min = 120.dp)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(
+                text = state.error,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            TextButton(
+                onClick = viewModel::refresh,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.common_retry))
+            }
+        }
+        state.directories.isEmpty() -> Column(modifier = modifier) {
+            if (state.path.isNotEmpty()) {
+                ParentRow(onClick = viewModel::up)
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 96.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.directory_picker_empty),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+        else -> Column(
+            modifier = modifier.verticalScroll(rememberScrollState()),
+        ) {
+            if (state.path.isNotEmpty()) {
+                ParentRow(onClick = viewModel::up)
+            }
+            state.directories.forEach { directory ->
+                DirectoryRow(
+                    entry = directory,
+                    onClick = {
+                        val path = if (state.path.isEmpty()) {
+                            directory.name
+                        } else {
+                            "${state.path}/${directory.name}"
+                        }
+                        viewModel.navigate(path)
+                    },
+                )
+            }
+            if (state.nextCursor != null) {
+                TextButton(
+                    onClick = viewModel::loadMore,
+                    enabled = !state.loadingMore,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                ) {
+                    if (state.loadingMore) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    } else {
+                        Text(stringResource(R.string.directory_picker_load_more))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParentRow(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_file_folder),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.size(10.dp))
+        Text(
+            text = stringResource(R.string.directory_picker_parent),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
 private fun DirectoryRow(entry: FileEntry, onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 10.dp),
+            .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
@@ -369,6 +532,13 @@ private fun DirectoryRow(entry: FileEntry, onClick: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
         )
     }
 }

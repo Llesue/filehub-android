@@ -78,7 +78,9 @@ fun SearchScreen(
     viewModel: SearchViewModel,
     scopeRootId: Long?,
     scopeRootAlias: String?,
+    scopePath: String = "",
     rootAliases: Map<Long, String>,
+    remoteRootIds: Set<Long> = emptySet(),
     onBack: () -> Unit,
     onOpenResult: (SearchResult) -> Unit,
     imageLoader: ImageLoader? = null,
@@ -90,7 +92,7 @@ fun SearchScreen(
     val focusManager = LocalFocusManager.current
 
     LaunchedEffect(Unit) {
-        viewModel.setScope(scopeRootId)
+        viewModel.setScope(scopeRootId, scopePath)
         focusRequester.requestFocus()
         keyboard?.show()
     }
@@ -167,11 +169,23 @@ fun SearchScreen(
             )
             if (scopeRootId != null && scopeRootAlias != null) {
                 FilterChip(
-                    selected = state.scopeRootId == scopeRootId,
+                    selected = state.scopeRootId == scopeRootId && state.scopePath.isEmpty(),
                     onClick = { viewModel.setScope(scopeRootId) },
                     label = { Text(scopeRootAlias) },
                 )
             }
+            if (scopeRootId != null && scopePath.isNotEmpty()) {
+                FilterChip(
+                    selected = state.scopeRootId == scopeRootId && state.scopePath == scopePath.trim('/'),
+                    onClick = { viewModel.setScope(scopeRootId, scopePath) },
+                    label = { Text(stringResource(R.string.search_current_folder)) },
+                )
+            }
+            FilterChip(
+                selected = !state.includeRemote,
+                onClick = { viewModel.setIncludeRemote(!state.includeRemote) },
+                label = { Text(stringResource(R.string.search_local_only)) },
+            )
         }
 
         Row(
@@ -189,6 +203,8 @@ fun SearchScreen(
             KindChip(stringResource(R.string.search_kind_text), "text", state.kind) { viewModel.setKind(it) }
             KindChip(stringResource(R.string.search_kind_dir), "dir", state.kind) { viewModel.setKind(it) }
         }
+
+        SearchStatusNotice(state = state)
 
         if (state.loading) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -254,6 +270,7 @@ fun SearchScreen(
                         rootAlias = rootAliases[result.rootId],
                         imageLoader = imageLoader,
                         thumbUrl = viewModel.thumbnailUrl(result),
+                        remote = result.rootId in remoteRootIds,
                         selected = state.key(result) in state.selected,
                         selectionMode = state.selected.isNotEmpty(),
                         onToggle = { viewModel.toggleSelection(result) },
@@ -360,6 +377,48 @@ private fun SearchSelectionBar(
 }
 
 @Composable
+private fun SearchStatusNotice(state: SearchState) {
+    val fallbackText = when (state.fallbackReason) {
+        "empty" -> R.string.search_fallback_empty
+        "offline" -> R.string.search_fallback_offline
+        "timeout" -> R.string.search_fallback_timeout
+        "scope_unsupported" -> R.string.search_fallback_unsupported
+        "not_indexed", "indexing", "index_error" -> R.string.search_fallback_index
+        "error" -> R.string.search_fallback_error
+        else -> null
+    }
+    val unavailable = state.sources.filter { it.status != "ok" }
+        .mapNotNull { it.alias ?: it.kind }
+        .distinct()
+    val fallbackMessage = fallbackText?.let { stringResource(it) }
+    if ((!state.fallback || fallbackMessage == null) && unavailable.isEmpty()) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        if (state.fallback && fallbackMessage != null) {
+            Text(
+                text = fallbackMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        if (unavailable.isNotEmpty()) {
+            Text(
+                text = stringResource(
+                    R.string.search_sources_unavailable,
+                    unavailable.joinToString(", "),
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
 private fun SearchEmptyState(state: SearchState, onStartIndex: () -> Unit) {
     val status = state.indexStatus
     val job = status?.job
@@ -443,6 +502,7 @@ private fun SearchResultCard(
     rootAlias: String?,
     imageLoader: ImageLoader?,
     thumbUrl: String?,
+    remote: Boolean,
     selected: Boolean,
     selectionMode: Boolean,
     onToggle: () -> Unit,
@@ -450,8 +510,14 @@ private fun SearchResultCard(
 ) {
     val entry = result.toEntry()
     val context = LocalContext.current
+    val remoteLabel = if (remote) stringResource(R.string.search_remote_badge) else null
     val subtitle = buildString {
-        if (rootAlias != null) append(rootAlias).append(" · ")
+        if (rootAlias != null) append(rootAlias)
+        if (remoteLabel != null) {
+            if (isNotEmpty()) append(" · ")
+            append(remoteLabel)
+        }
+        if (isNotEmpty()) append(" · ")
         append(if (result.path.isEmpty()) "/" else "/${result.path}")
     }
     Surface(

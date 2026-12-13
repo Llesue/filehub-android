@@ -146,14 +146,26 @@ class FilesRepository(
         query: String,
         cursor: String?,
         kind: String? = null,
-    ): Pair<List<SearchResult>, String?> = api(profile).searchAll(query, cursor, kind = kind)
+        scopeRootId: Long? = null,
+        scopePath: String? = null,
+        includeRemote: Boolean = true,
+        fallback: Boolean = true,
+    ): filehub.android.core.model.SearchPage = api(profile).searchAll(
+        query = query,
+        cursor = cursor,
+        kind = kind,
+        scopeRootId = scopeRootId,
+        scopePath = scopePath,
+        includeRemote = includeRemote,
+        fallback = fallback,
+    )
 
     suspend fun search(
         profile: ServerProfile,
         rootId: Long,
         query: String,
         kind: String? = null,
-    ): List<SearchResult> = api(profile).search(rootId, query, kind = kind)
+    ): filehub.android.core.model.SearchPage = api(profile).search(rootId, query, kind = kind)
 
     suspend fun archiveZip(
         profile: ServerProfile,

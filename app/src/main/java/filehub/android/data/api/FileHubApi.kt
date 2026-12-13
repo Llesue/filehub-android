@@ -8,7 +8,9 @@ import filehub.android.core.model.FileRoot
 import filehub.android.core.model.ImageProperties
 import filehub.android.core.model.FileSort
 import filehub.android.core.model.SortOrder
+import filehub.android.core.model.SearchPage
 import filehub.android.core.model.SearchResult
+import filehub.android.core.model.SearchSource
 import filehub.android.core.model.ShareCreated
 import filehub.android.core.model.ShareInfo
 import filehub.android.core.model.LoginResult
@@ -243,6 +245,23 @@ internal data class SearchEntryDto(
 internal data class SearchResponseDto(
     val entries: List<SearchEntryDto> = emptyList(),
     @SerialName("next_cursor") val nextCursor: String? = null,
+    val scope: String? = null,
+    @SerialName("scope_index_state") val scopeIndexState: String? = null,
+    val fallback: Boolean = false,
+    @SerialName("fallback_reason") val fallbackReason: String? = null,
+    val sources: List<SearchSourceDto> = emptyList(),
+)
+
+@Serializable
+internal data class SearchSourceDto(
+    @SerialName("root_id") val rootId: Long = 0,
+    val kind: String? = null,
+    val alias: String? = null,
+    val status: String = "ok",
+    @SerialName("index_state") val indexState: String? = null,
+    @SerialName("error_code") val errorCode: String? = null,
+    @SerialName("degraded_query") val degradedQuery: Boolean = false,
+    val indexed: Boolean = true,
 )
 
 @Serializable
@@ -806,15 +825,22 @@ class FileHubApi(
         cursor: String? = null,
         limit: Int = 100,
         kind: String? = null,
-    ): Pair<List<SearchResult>, String?> {
+        scopeRootId: Long? = null,
+        scopePath: String? = null,
+        includeRemote: Boolean = true,
+        fallback: Boolean = true,
+    ): SearchPage {
         val params = buildMap {
             put("q", query)
             put("limit", limit.toString())
+            put("include_remote", if (includeRemote) "1" else "0")
+            put("fallback", if (fallback) "all" else "none")
             cursor?.takeIf { it.isNotBlank() }?.let { put("cursor", it) }
             kind?.takeIf { it.isNotBlank() }?.let { put("kind", it) }
+            scopeRootId?.let { put("scope_root", it.toString()) }
+            scopePath?.let { put("scope_path", it) }
         }
-        val response = getJson("search/all", SearchResponseDto.serializer(), params)
-        return response.entries.map { it.toSearchResult(null) } to response.nextCursor
+        return getJson("search/all", SearchResponseDto.serializer(), params).toSearchPage()
     }
 
     suspend fun search(
@@ -822,16 +848,36 @@ class FileHubApi(
         query: String,
         limit: Int = 100,
         kind: String? = null,
-    ): List<SearchResult> {
+    ): SearchPage {
         val params = buildMap {
             put("root", rootId.toString())
             put("q", query)
             put("limit", limit.toString())
             kind?.takeIf { it.isNotBlank() }?.let { put("kind", it) }
         }
-        val response = getJson("search", SearchResponseDto.serializer(), params)
-        return response.entries.map { it.toSearchResult(rootId) }
+        return getJson("search", SearchResponseDto.serializer(), params).toSearchPage()
     }
+
+    private fun SearchResponseDto.toSearchPage(): SearchPage = SearchPage(
+        results = entries.map { it.toSearchResult(null) },
+        nextCursor = nextCursor,
+        scope = scope,
+        scopeIndexState = scopeIndexState,
+        fallback = fallback,
+        fallbackReason = fallbackReason,
+        sources = sources.map { source ->
+            SearchSource(
+                rootId = source.rootId,
+                kind = source.kind,
+                alias = source.alias,
+                status = source.status,
+                indexState = source.indexState,
+                errorCode = source.errorCode,
+                degradedQuery = source.degradedQuery,
+                indexed = source.indexed,
+            )
+        },
+    )
 
     suspend fun probeText(rootId: Long, path: String): TextProbeDto = getJson(
         path = "file/probe",

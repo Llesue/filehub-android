@@ -110,6 +110,27 @@ data class FileEntry(
         get() = !isDir && (name.endsWith(".md", true) || name.endsWith(".markdown", true))
 }
 
+data class SearchSource(
+    val rootId: Long,
+    val kind: String?,
+    val alias: String?,
+    val status: String,
+    val indexState: String?,
+    val errorCode: String?,
+    val degradedQuery: Boolean,
+    val indexed: Boolean,
+)
+
+data class SearchPage(
+    val results: List<SearchResult>,
+    val nextCursor: String?,
+    val scope: String?,
+    val scopeIndexState: String?,
+    val fallback: Boolean,
+    val fallbackReason: String?,
+    val sources: List<SearchSource>,
+)
+
 data class SearchResult(
     val rootId: Long,
     val name: String,

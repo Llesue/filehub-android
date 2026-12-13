@@ -48,8 +48,6 @@ data class DirectoryPickerState(
     val excludeRootId: Long? = null,
     val excludePaths: List<String> = emptyList(),
     val missingPath: String? = null,
-    val manualOpen: Boolean = false,
-    val manualPath: String = "",
     val pickedRootId: Long? = null,
     val pickedPath: String? = null,
     val preserveMtime: Boolean = true,
@@ -97,7 +95,6 @@ class DirectoryPickerViewModel(
             mode = mode,
             excludeRootId = excludeRootId,
             excludePaths = excludePaths.map(::normalize).filter { it.isNotEmpty() },
-            manualPath = path,
             showPreserveMtime = showPreserveMtime && mode == DirectoryPickerMode.MoveCopy,
             preserveMtime = true,
         )
@@ -107,10 +104,6 @@ class DirectoryPickerViewModel(
     fun close() {
         loadJob?.cancel()
         _state.value = DirectoryPickerState()
-    }
-
-    fun setPreserveMtime(enabled: Boolean) {
-        _state.update { it.copy(preserveMtime = enabled) }
     }
 
     fun switchRoot(rootId: Long) {
@@ -125,7 +118,6 @@ class DirectoryPickerViewModel(
                 rootReadOnly = root.readOnly,
                 rootOnline = root.online,
                 path = "",
-                manualPath = "",
                 directories = emptyList(),
                 nextCursor = null,
                 loading = true,
@@ -152,7 +144,6 @@ class DirectoryPickerViewModel(
         _state.update {
             it.copy(
                 path = normalized,
-                manualPath = normalized,
                 directories = emptyList(),
                 nextCursor = null,
                 loading = true,
@@ -162,19 +153,6 @@ class DirectoryPickerViewModel(
             )
         }
         load(rootId, normalized)
-    }
-
-    fun navigateManual() {
-        navigate(_state.value.manualPath)
-        _state.update { it.copy(manualOpen = false) }
-    }
-
-    fun setManualPath(value: String) {
-        _state.update { it.copy(manualPath = value) }
-    }
-
-    fun toggleManual() {
-        _state.update { it.copy(manualOpen = !it.manualOpen, manualPath = it.path) }
     }
 
     fun up() {
@@ -259,7 +237,6 @@ class DirectoryPickerViewModel(
             runCatching { filesRepository.mkdir(profile, rootId, current.path, folder) }
                 .onSuccess {
                     val path = if (current.path.isEmpty()) folder else "${current.path}/$folder"
-                    _state.update { it.copy(manualPath = path) }
                     navigate(path)
                 }
                 .onFailure { error ->
@@ -270,7 +247,7 @@ class DirectoryPickerViewModel(
     }
 
     /**
-     * Checks the typed/current target before returning it. A 404 turns into the
+     * Checks the current target before returning it. A 404 turns into the
      * missing-directory confirmation; any other failure is shown in the picker.
      */
     fun confirm(path: String = _state.value.path) {
@@ -395,7 +372,6 @@ class DirectoryPickerViewModel(
                 _state.update {
                     it.copy(
                         path = requested,
-                        manualPath = requested,
                         directories = mergeDirectories(emptyList(), listing.entries),
                         loading = false,
                         nextCursor = listing.nextCursor,
