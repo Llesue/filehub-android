@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.2.3 - 2026-12-13
+
+### Added
+
+- Search now understands the server's per-source status and fallback metadata. Offline, timed-out, unsupported and unindexed sources are shown instead of looking like an empty result.
+- Search scopes: all locations, the current root, and the current folder. Current-folder searches fall back to all locations when the server finds no matches.
+- Scoped and global searches both use the unified cursor pagination.
+- A "local only" filter excludes remote roots from global search.
+- Remote search results carry a remote badge.
+
+### Changed
+
+- Global search uses `/search/all` with the current scope and folder path. Server 0.4.0+ handles remote roots and multi-keyword queries; older servers keep the previous root search behaviour.
+- Search result source status uses the server's `sources`, `fallback_reason` and `scope_index_state`.
+- Directory picker is rebuilt as one compact card: inline root selector, a horizontally scrollable breadcrumb, 48dp folder rows, a parent row, and a fixed cancel/select footer. "Preserve modified time" moved to the move/copy confirmation, where the destination and item count are shown together.
+- Manual path entry was removed from the directory picker, including photo and folder sync targets.
+- Image details are now read-only. Rotate and download moved to the image preview overflow menu: details, download, rotate left, rotate right, delete. Delete stays last with a divider and error colour.
+- Image property sections use tighter group spacing instead of one uniform gap for every row.
+- Directory rows, breadcrumbs and dropdown menu items now meet the 48dp touch target.
+
+
 ## v0.2.1 - 2026-12-12
 
 ### Added
