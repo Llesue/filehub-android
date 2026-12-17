@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.2.4 - 2026-12-18
+
+### Added
+
+- Markdown task checkboxes are larger, tappable, and write `[ ]` / `[x]` back to editable files; read-only files ignore taps.
+- Markdown relative links open local files and folders inside the app; external links keep opening in the system browser.
+- Markdown previews render callouts, `==highlight==`, `++insert++`, superscript and subscript syntax.
+- Markdown code blocks can be long-pressed to copy their text.
+- Directory sizes show the lower bound returned by server 0.4.2 immediately and keep polling until the background refresh completes.
+
+### Changed
+
+- Markdown previews over 300,000 characters show the first 300,000 with a notice; the editor keeps the full text.
+- Markdown task list rendering uses the app's own checkbox span instead of the Markwon task list and strikethrough plugins.
+
+### Fixed
+
+- Markdown previews no longer jitter when scrolling to the bottom: rendering only runs when content or style changes, and the preview header stays fixed.
+
 ## v0.2.3 - 2026-12-13
 
 ### Added

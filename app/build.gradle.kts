@@ -27,8 +27,8 @@ android {
         applicationId = "filehub.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 19
-        versionName = "0.2.3"
+        versionCode = 20
+        versionName = "0.2.4"
 
         vectorDrawables.useSupportLibrary = true
     }
@@ -107,8 +107,6 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.markwon.core)
     implementation(libs.markwon.tables)
-    implementation(libs.markwon.tasklist)
-    implementation(libs.markwon.strikethrough)
     implementation(libs.markwon.linkify)
     implementation(libs.markwon.image)
     implementation(libs.highlights)
