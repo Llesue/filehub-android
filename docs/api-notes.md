@@ -107,3 +107,10 @@ Notes collected while building the Android client. Paths are relative to
 - Server 0.3.0 adds `actual_size`, `hardlink_files` and `mode` (`logical` or
   `disk`). `actual_size` can be `null` for old or cached remote results; the
   Android client only shows it when present and different from `size`.
+- Server 0.4.2 may return `status=ready` with `partial=true`, `stale=true` and
+  `refreshing=true` as soon as an indexed directory has a lower bound; a full
+  scan runs in the background. Android keeps polling while `refreshing` is
+  true and updates the exact size when it finishes.
+- Server 0.4.1 adds `GET /thumb/tile-manifest` and `GET /thumb/tile` for local
+  roots. Android keeps using `/thumb/crop?tiles=0` for high-resolution previews
+  and does not start tile builds on mobile.

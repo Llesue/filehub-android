@@ -408,6 +408,7 @@ fun FileBrowserScreen(
                                 onSaved = viewModel::refresh,
                                 allowEditing = textEntry.writable && !state.readOnly,
                                 markdownImages = viewModel.markdownImageContext(textEntry, path),
+                                onOpenLink = viewModel::openMarkdownTarget,
                             )
                         } else {
                             DocumentLoading(
@@ -433,6 +434,7 @@ fun FileBrowserScreen(
                         onSaved = viewModel::refresh,
                         allowEditing = textEntry.writable && !state.readOnly,
                         markdownImages = viewModel.markdownImageContext(textEntry, path),
+                        onOpenLink = viewModel::openMarkdownTarget,
                     )
                 } else {
                     DocumentLoading(
@@ -1689,6 +1691,7 @@ fun FileBrowserScreen(
             canDelete = !state.readOnly && entry.canDelete,
             onDelete = { viewModel.requestDeletePreview(entry) },
             onVideoEnded = {},
+            onOpenLink = viewModel::openMarkdownTarget,
             onClose = {
                 val wasVideo = state.previewEntry?.kind == FileKind.Video
                 viewModel.closePreview()
@@ -2380,6 +2383,13 @@ private fun FileDetailsDialog(
                 DetailRow(stringResource(R.string.file_type), fileKindLabel(entry.kind))
                 DetailRow(stringResource(R.string.file_size), size)
                 if (entry.isDir && dirSizeState is DirSizeState.Ready) {
+                    if (dirSizeState.refreshing) {
+                        Text(
+                            text = stringResource(R.string.file_dir_size_refreshing),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     val actual = dirSizeState.actualSize
                     if (dirSizeState.mode != "disk" &&
                         actual != null &&
@@ -2634,6 +2644,8 @@ internal fun DocumentHost(
     onSaved: () -> Unit,
     allowEditing: Boolean = true,
     markdownImages: MarkdownImageContext? = null,
+    onOpenLink: ((filehub.android.core.model.MarkdownLinkTarget) -> Unit)? = null,
+    allowTaskToggle: Boolean = allowEditing,
 ) {
     val application = LocalContext.current.applicationContext as android.app.Application
     val documentViewModel: TextEditorViewModel = viewModel(
@@ -2660,6 +2672,8 @@ internal fun DocumentHost(
             onSaved = onSaved,
             allowEditing = allowEditing,
             markdownImages = markdownImages,
+            onOpenLink = onOpenLink,
+            allowTaskToggle = allowTaskToggle,
         )
     }
 }

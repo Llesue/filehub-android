@@ -1,5 +1,7 @@
 package filehub.android.ui
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
@@ -154,14 +156,11 @@ import android.view.MotionEvent
 import kotlin.math.abs
 import android.text.method.ScrollingMovementMethod
 import android.widget.TextView
+import android.widget.Toast
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.SubcomposeAsyncImage
 import io.noties.markwon.Markwon
-import io.noties.markwon.ext.strikethrough.StrikethroughPlugin
-import io.noties.markwon.ext.tables.TablePlugin
-import io.noties.markwon.ext.tasklist.TaskListPlugin
-import io.noties.markwon.linkify.LinkifyPlugin
 import filehub.android.ui.theme.FileHubDangerDark
 import filehub.android.ui.theme.FileHubLightboxCenter
 import filehub.android.ui.theme.FileHubLightboxEdge
@@ -179,6 +178,9 @@ import filehub.android.R
 import filehub.android.core.model.FileEntry
 import filehub.android.core.model.FileKind
 import filehub.android.core.model.ImageCrop
+import filehub.android.core.model.MarkdownLinkTarget
+import filehub.android.core.model.resolveMarkdownLink
+import filehub.android.core.model.toggleMarkdownTaskItem
 import filehub.android.data.api.DeleteItemDto
 import filehub.android.data.api.ImageInfoDto
 import filehub.android.data.api.DeletePreviewDto
@@ -512,6 +514,7 @@ fun PreviewDialog(
     onDelete: () -> Unit = {},
     onVideoEnded: () -> Unit,
     onClose: () -> Unit,
+    onOpenLink: ((MarkdownLinkTarget) -> Unit)? = null,
 ) {
     val isMedia = entry.kind == FileKind.Image ||
         entry.kind == FileKind.Video ||
@@ -794,6 +797,7 @@ fun PreviewDialog(
                         onShare = onShare,
                         onDetails = onDetails,
                         onClose = onClose,
+                        onOpenLink = onOpenLink,
                     )
                 } else {
                     Box(
@@ -1558,29 +1562,59 @@ fun MarkdownPreview(
     linkColor: Color,
     modifier: Modifier = Modifier,
     images: MarkdownImageContext? = null,
-    onScroll: ((scrollY: Int) -> Unit)? = null,
+    onMarkdownChange: ((String) -> Unit)? = null,
+    onOpenLink: ((MarkdownLinkTarget) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val surfaceVariant = MaterialTheme.colorScheme.surfaceVariant
-    val outline = MaterialTheme.colorScheme.outline
+    val scheme = MaterialTheme.colorScheme
+    val surfaceVariant = scheme.surfaceVariant
+    val outline = scheme.outline
     val screenWidth = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
     val maxImageWidth = with(density) {
         (screenWidth.dp - 32.dp).roundToPx().coerceAtLeast(1)
+    }
+    val truncated = markdown.length > MARKDOWN_PREVIEW_MAX_CHARS
+    val renderedMarkdown = remember(markdown) {
+        if (markdown.length > MARKDOWN_PREVIEW_MAX_CHARS) {
+            markdown.take(MARKDOWN_PREVIEW_MAX_CHARS)
+        } else {
+            markdown
+        }
     }
     val codeTypeface = remember(context) {
         androidx.core.content.res.ResourcesCompat.getFont(context, R.font.jetbrains_mono)
             ?: android.graphics.Typeface.MONOSPACE
     }
+    val currentOnOpenLink = androidx.compose.runtime.rememberUpdatedState(onOpenLink)
+    val defaultLinkResolver = remember { io.noties.markwon.LinkResolverDef() }
+    val markdownStyle = MarkdownStyle(
+        primaryColor = scheme.primary.toArgb(),
+        onPrimaryColor = scheme.onPrimary.toArgb(),
+        onSurfaceVariantColor = scheme.onSurfaceVariant.toArgb(),
+        errorColor = scheme.error.toArgb(),
+        highlightColor = scheme.primaryContainer.copy(alpha = 0.7f).toArgb(),
+        insertColor = linkColor.toArgb(),
+        taskBoxSizePx = with(density) { 20.dp.toPx() },
+        taskLeadingMarginPx = with(density) { 36.dp.toPx() },
+        taskStrokePx = with(density) { 2.dp.toPx() },
+        taskRadiusPx = with(density) { 4.dp.toPx() },
+    )
     val markwon = remember(
         context,
         textColor,
         linkColor,
         surfaceVariant,
         outline,
+        scheme.primary,
+        scheme.onPrimary,
+        scheme.onSurfaceVariant,
+        scheme.primaryContainer,
+        scheme.error,
         codeTypeface,
         images,
         maxImageWidth,
+        markdownStyle,
     ) {
         val codeBackground = surfaceVariant.copy(alpha = 0.55f).toArgb()
         val border = outline.copy(alpha = 0.6f).toArgb()
@@ -1610,6 +1644,19 @@ fun MarkdownPreview(
                         .headingBreakColor(android.graphics.Color.TRANSPARENT)
                         .thematicBreakColor(border)
                 }
+
+                override fun configureConfiguration(builder: io.noties.markwon.MarkwonConfiguration.Builder) {
+                    builder.linkResolver { view, link ->
+                        val target = images?.let {
+                            resolveMarkdownLink(link, it.rootId, it.markdownPath)
+                        }
+                        if (target != null) {
+                            currentOnOpenLink.value?.invoke(target)
+                        } else if (!link.startsWith("#")) {
+                            defaultLinkResolver.resolve(view, link)
+                        }
+                    }
+                }
             })
             .usePlugin(
                 io.noties.markwon.ext.tables.TablePlugin.create { builder ->
@@ -1622,8 +1669,7 @@ fun MarkdownPreview(
                         .tableEvenRowBackgroundColor(android.graphics.Color.TRANSPARENT)
                 },
             )
-            .usePlugin(io.noties.markwon.ext.tasklist.TaskListPlugin.create(context))
-            .usePlugin(io.noties.markwon.ext.strikethrough.StrikethroughPlugin.create())
+            .usePlugin(MarkdownEnhancementsPlugin(markdownStyle))
             .usePlugin(io.noties.markwon.linkify.LinkifyPlugin.create())
             .apply {
                 if (images != null) {
@@ -1634,61 +1680,81 @@ fun MarkdownPreview(
             .build()
     }
     val padding = with(density) { 16.dp.roundToPx() }
-    val currentOnScroll = androidx.compose.runtime.rememberUpdatedState(onScroll)
-    AndroidView(
-        factory = { ctx ->
-            val textView = object : androidx.appcompat.widget.AppCompatTextView(ctx) {
-                override fun invalidateDrawable(who: android.graphics.drawable.Drawable) {
-                    super.invalidateDrawable(who)
-                    // Markwon resolves image bounds during draw, after the line
-                    // was measured with the intrinsic screenshot size. Relayout
-                    // once so a tall image does not leave a giant blank line
-                    // between the text and the image.
-                    if (who is io.noties.markwon.image.AsyncDrawable && who.hasResult()) {
-                        requestLayout()
+    Column(modifier = modifier) {
+        if (truncated) {
+            Text(
+                text = stringResource(R.string.markdown_preview_truncated),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
+        AndroidView(
+            factory = { ctx ->
+                val textView = MarkdownTextView(ctx).apply {
+                    setTextColor(textColor.toArgb())
+                    setLinkTextColor(linkColor.toArgb())
+                    textSize = 15f
+                    setLetterSpacing(0f)
+                    // 1.533x line spacing also multiplies image line heights, which
+                    // leaves hundreds of pixels of blank space above tall images.
+                    // Add a small fixed leading instead so text stays readable and
+                    // images keep their exact measured height.
+                    setLineSpacing(6f * ctx.resources.displayMetrics.density, 1f)
+                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    setPadding(padding, padding, padding, padding)
+                    movementMethod = android.text.method.LinkMovementMethod.getInstance()
+                    // Selectable text inside a ScrollView swallows vertical drags
+                    // on some OEM builds, which traps long Markdown documents.
+                    setTextIsSelectable(false)
+                }
+                android.widget.ScrollView(ctx).apply {
+                    isFillViewport = true
+                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                    addView(
+                        textView,
+                        android.view.ViewGroup.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ),
+                    )
+                }
+            },
+            update = { scroll ->
+                val view = scroll.getChildAt(0) as MarkdownTextView
+                view.onTaskToggle = onMarkdownChange?.let { change ->
+                    { span ->
+                        toggleMarkdownTaskItem(markdown, span.index)?.let(change)
                     }
                 }
-            }.apply {
-                setTextColor(textColor.toArgb())
-                setLinkTextColor(linkColor.toArgb())
-                textSize = 15f
-                setLetterSpacing(0f)
-                // 1.533x line spacing also multiplies image line heights, which
-                // leaves hundreds of pixels of blank space above tall images.
-                // Add a small fixed leading instead so text stays readable and
-                // images keep their exact measured height.
-                setLineSpacing(6f * ctx.resources.displayMetrics.density, 1f)
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                setPadding(padding, padding, padding, padding)
-                movementMethod = android.text.method.LinkMovementMethod.getInstance()
-                // Selectable text inside a ScrollView swallows vertical drags
-                // on some OEM builds, which traps long Markdown documents.
-                setTextIsSelectable(false)
-            }
-            android.widget.ScrollView(ctx).apply {
-                isFillViewport = true
-                setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                setOnScrollChangeListener { _, _, scrollY, _, _ ->
-                    currentOnScroll.value?.invoke(scrollY)
+                view.onCodeCopy = { code ->
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE)
+                        as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("markdown-code", code))
+                    Toast.makeText(context, R.string.markdown_code_copied, Toast.LENGTH_SHORT).show()
                 }
-                addView(
-                    textView,
-                    android.view.ViewGroup.LayoutParams(
-                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ),
-                )
-            }
-        },
-        update = { scroll ->
-            val view = scroll.getChildAt(0) as TextView
-            view.setTextColor(textColor.toArgb())
-            view.setLinkTextColor(linkColor.toArgb())
-            markwon.setMarkdown(view, markdown)
-        },
-        modifier = modifier.fillMaxSize(),
-    )
+                val renderKey = markwon to renderedMarkdown
+                if (scroll.tag != renderKey) {
+                    scroll.tag = renderKey
+                    val previousScrollY = scroll.scrollY
+                    view.setTextColor(textColor.toArgb())
+                    view.setLinkTextColor(linkColor.toArgb())
+                    markwon.setMarkdown(view, renderedMarkdown)
+                    if (previousScrollY > 0) {
+                        scroll.post { scroll.scrollTo(0, previousScrollY) }
+                    }
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        )
+    }
 }
+
+private const val MARKDOWN_PREVIEW_MAX_CHARS = 300_000
 
 @Composable
 internal fun PdfPreview(

@@ -65,6 +65,7 @@ import androidx.compose.ui.platform.LocalContext
 import filehub.android.R
 import filehub.android.core.model.FileEntry
 import filehub.android.core.model.FileKind
+import filehub.android.core.model.MarkdownLinkTarget
 import filehub.android.data.api.TextFileDto
 import filehub.android.ui.theme.LocalWarningColors
 
@@ -88,6 +89,7 @@ fun TextPreviewScaffold(
     onShare: (() -> Unit)?,
     onDetails: () -> Unit,
     onClose: () -> Unit,
+    onOpenLink: ((MarkdownLinkTarget) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val themeMode = remember(context) { EditorThemePreference.read(context) }
@@ -249,6 +251,7 @@ fun TextPreviewScaffold(
                             linkColor = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.fillMaxSize(),
                             images = markdownImages,
+                            onOpenLink = onOpenLink,
                         )
                         code -> CodePreviewBlock(
                             content = text.content,

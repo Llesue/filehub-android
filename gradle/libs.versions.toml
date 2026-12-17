@@ -62,8 +62,6 @@ androidx-documentfile = { module = "androidx.documentfile:documentfile", version
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 markwon-core = { module = "io.noties.markwon:core", version.ref = "markwon" }
 markwon-tables = { module = "io.noties.markwon:ext-tables", version.ref = "markwon" }
-markwon-tasklist = { module = "io.noties.markwon:ext-tasklist", version.ref = "markwon" }
-markwon-strikethrough = { module = "io.noties.markwon:ext-strikethrough", version.ref = "markwon" }
 markwon-linkify = { module = "io.noties.markwon:linkify", version.ref = "markwon" }
 markwon-image = { module = "io.noties.markwon:image", version.ref = "markwon" }
 highlights = { module = "dev.snipme:highlights", version.ref = "highlights" }

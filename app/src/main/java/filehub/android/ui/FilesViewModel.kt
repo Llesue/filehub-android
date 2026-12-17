@@ -16,6 +16,7 @@ import filehub.android.core.model.FileEntry
 import filehub.android.core.model.FileKind
 import filehub.android.core.model.FileProperties
 import filehub.android.core.model.ImageCrop
+import filehub.android.core.model.MarkdownLinkTarget
 import filehub.android.core.model.FileRoot
 import filehub.android.core.model.FileSort
 import filehub.android.core.model.ServerProfile
@@ -71,6 +72,7 @@ sealed interface DirSizeState {
         val hardlinkFiles: Long,
         val mode: String?,
         val partial: Boolean,
+        val refreshing: Boolean = false,
     ) : DirSizeState
     data object Failed : DirSizeState
 }
@@ -200,6 +202,7 @@ class FilesViewModel(
     private var gridIndex = 0
     private var gridOffset = 0
     private var previewDeleteTarget: FileEntry? = null
+    private var pendingPreviewPath: String? = null
 
     init {
         viewModelScope.launch {
@@ -272,8 +275,14 @@ class FilesViewModel(
         }
     }
 
-    fun open(profile: ServerProfile, root: FileRoot, path: String = "") {
+    fun open(
+        profile: ServerProfile,
+        root: FileRoot,
+        path: String = "",
+        pendingPreviewPath: String? = null,
+    ) {
         val normalized = normalizePath(path)
+        this.pendingPreviewPath = pendingPreviewPath
         persistCurrentState()
         loadJob?.cancel()
         navJob?.cancel()
@@ -371,13 +380,24 @@ class FilesViewModel(
                 }
                 if (result == null) break
                 if (result.status.isEmpty() || result.status == "ready") {
-                    state = DirSizeState.Ready(
+                    val ready = DirSizeState.Ready(
                         size = result.size ?: 0L,
                         actualSize = result.actualSize,
                         hardlinkFiles = result.hardlinkFiles,
                         mode = result.mode,
                         partial = result.partial || result.error != null,
+                        refreshing = result.refreshing,
                     )
+                    if (ready.partial && result.refreshing && polls < DIR_SIZE_MAX_POLLS) {
+                        // Server 0.4.2 returns a lower bound immediately while a
+                        // full scan runs in the background; keep polling to replace
+                        // it with the final value.
+                        _state.update { it.copy(dirSizes = it.dirSizes + (key to ready)) }
+                        polls++
+                        delay(if (polls <= 5) 1_000L else 2_000L)
+                        continue
+                    }
+                    state = ready
                     break
                 }
                 if (result.status == "error") break
@@ -417,6 +437,7 @@ class FilesViewModel(
 
     fun navigateTo(path: String) {
         val normalized = normalizePath(path)
+        pendingPreviewPath = null
         if (normalized == _state.value.path) return
         val profile = _state.value.profile ?: return
         val root = _state.value.root ?: return
@@ -451,6 +472,7 @@ class FilesViewModel(
             showPreview(entry)
             return
         }
+        pendingPreviewPath = null
         val current = _state.value
         val next = if (current.path.isEmpty()) entry.name else "${current.path}/${entry.name}"
         navigateTo(next)
@@ -684,6 +706,44 @@ class FilesViewModel(
         mutate { profile, root ->
             val path = if (_state.value.path.isEmpty()) entry.name else "${_state.value.path}/${entry.name}"
             repository.rename(profile, root.id, path, newName)
+        }
+    }
+
+    fun openMarkdownTarget(target: MarkdownLinkTarget) {
+        val current = _state.value
+        val profile = current.profile ?: return
+        val root = current.root ?: return
+        if (target.rootId != root.id) return
+        viewModelScope.launch {
+            val isDir = if (target.directoryHint) {
+                true
+            } else {
+                val result = runCatching {
+                    repository.properties(profile, root.id, target.path)
+                }
+                val properties = result.getOrNull()
+                if (properties == null) {
+                    _state.update {
+                        it.copy(
+                            operationError = result.exceptionOrNull()?.toUserMessage(application)
+                                ?: application.getString(R.string.operation_error),
+                        )
+                    }
+                    return@launch
+                }
+                properties.isDir
+            }
+            closePreview()
+            if (isDir) {
+                open(profile, root, target.path)
+            } else {
+                open(
+                    profile = profile,
+                    root = root,
+                    path = target.path.substringBeforeLast('/', ""),
+                    pendingPreviewPath = target.path,
+                )
+            }
         }
     }
 
@@ -2052,6 +2112,16 @@ class FilesViewModel(
                         previewImages = previewImages,
                         previewVideos = previewVideos,
                     )
+                }
+                val pending = pendingPreviewPath
+                if (!append && cursor == null && pending != null) {
+                    val pendingParent = pending.substringBeforeLast('/', "")
+                    if (pendingParent == path) {
+                        pendingPreviewPath = null
+                        val name = pending.substringAfterLast('/')
+                        val entry = listing.entries.firstOrNull { it.name == name }
+                        if (entry != null) showPreview(entry)
+                    }
                 }
             }.onFailure { error ->
                 if (error is CancellationException) throw error

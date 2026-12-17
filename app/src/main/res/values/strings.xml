@@ -418,6 +418,7 @@
     <string name="server_address_move_up">Move up</string>
     <string name="server_address_move_down">Move down</string>
     <string name="file_dir_size_computing">Calculating…</string>
+    <string name="file_dir_size_refreshing">Still calculating the full size</string>
     <string name="code_preview_truncated">File is large; showing the first part only.</string>
     <string name="editor_save">Save</string>
     <string name="editor_preview">Preview</string>
@@ -669,6 +670,8 @@
     <string name="preview_copy_all">Copy all</string>
     <string name="preview_copied">Copied</string>
     <string name="preview_reload">Reload</string>
+    <string name="markdown_code_copied">Code copied</string>
+    <string name="markdown_preview_truncated">Document is large; showing the first 300,000 characters.</string>
     <string name="preview_wrap">Wrap lines</string>
     <string name="preview_no_wrap">No wrap</string>
     <string name="preview_try_encoding">Try another encoding</string>

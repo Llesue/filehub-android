@@ -418,6 +418,9 @@ data class DirSizeDto(
     /** `logical` or `disk`; absent on older servers. */
     val mode: String? = null,
     val partial: Boolean = false,
+    /** Server 0.4.2+: a full refresh is running in the background. */
+    val refreshing: Boolean = false,
+    val stale: Boolean = false,
     val error: String? = null,
 )
 

@@ -59,7 +59,6 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,9 +76,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -105,16 +101,15 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import filehub.android.R
+import filehub.android.core.model.MarkdownLinkTarget
 import filehub.android.ui.theme.LocalWarningColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -149,6 +144,8 @@ fun TextEditorScreen(
     onSaved: (() -> Unit)? = null,
     allowEditing: Boolean = true,
     markdownImages: MarkdownImageContext? = null,
+    onOpenLink: ((MarkdownLinkTarget) -> Unit)? = null,
+    allowTaskToggle: Boolean = allowEditing,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -189,7 +186,6 @@ fun TextEditorScreen(
     }
     var themeMode by remember { mutableStateOf(EditorThemePreference.read(context)) }
     var headerHeightPx by remember { mutableIntStateOf(0) }
-    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
     val palette = rememberEditorPalette(themeMode)
     val activity = remember(context) { context.findDocumentActivity() }
     val view = LocalView.current
@@ -263,7 +259,6 @@ fun TextEditorScreen(
         if (editing) {
             vertical.scrollTo(0)
             horizontal.scrollTo(0)
-            headerOffsetPx = 0f
             delay(60)
             textFocus.requestFocus()
         }
@@ -298,7 +293,6 @@ fun TextEditorScreen(
             discardDialog = true
         } else {
             editing = false
-            headerOffsetPx = 0f
         }
     }
 
@@ -343,41 +337,7 @@ fun TextEditorScreen(
 
     val density = LocalDensity.current
     val contentTopPadding = with(density) {
-        (headerHeightPx + headerOffsetPx).coerceAtLeast(0f).toDp()
-    }
-    val headerConnection = remember(headerHeightPx) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                val delta = available.y
-                if (delta < 0f && headerOffsetPx > -headerHeightPx) {
-                    val next = (headerOffsetPx + delta)
-                        .coerceIn(-headerHeightPx.toFloat(), 0f)
-                    val consumed = next - headerOffsetPx
-                    headerOffsetPx = next
-                    return Offset(0f, consumed)
-                }
-                return Offset.Zero
-            }
-
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset {
-                val delta = available.y
-                if (delta > 0f && headerOffsetPx < 0f) {
-                    val next = (headerOffsetPx + delta)
-                        .coerceIn(-headerHeightPx.toFloat(), 0f)
-                    val consumedByHeader = next - headerOffsetPx
-                    headerOffsetPx = next
-                    return Offset(0f, consumedByHeader)
-                }
-                return Offset.Zero
-            }
-        }
-    }
-    LaunchedEffect(headerHeightPx) {
-        headerOffsetPx = headerOffsetPx.coerceIn(-headerHeightPx.toFloat(), 0f)
+        headerHeightPx.coerceAtLeast(0).toDp()
     }
 
     Surface(
@@ -409,7 +369,6 @@ fun TextEditorScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .nestedScroll(headerConnection)
                         .padding(top = contentTopPadding),
                 ) {
                     if (state.loading) {
@@ -489,9 +448,12 @@ fun TextEditorScreen(
                                     .fillMaxSize()
                                     .background(palette.background),
                                 images = markdownImages,
-                                onScroll = { scrollY ->
-                                    headerOffsetPx = -minOf(scrollY, headerHeightPx).toFloat()
+                                onMarkdownChange = if (allowTaskToggle && state.writable) {
+                                    { content -> viewModel.setContent(content) }
+                                } else {
+                                    null
                                 },
+                                onOpenLink = onOpenLink,
                             )
                             isCode -> CodePreviewBlock(
                                 content = state.content,
@@ -520,7 +482,6 @@ fun TextEditorScreen(
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .offset { IntOffset(0, headerOffsetPx.roundToInt()) }
                         .onSizeChanged { headerHeightPx = it.height }
                         .zIndex(2f),
                     color = palette.background,
@@ -629,8 +590,7 @@ fun TextEditorScreen(
                                             onClick = {
                                                 menuOpen = false
                                                 editing = false
-                                                headerOffsetPx = 0f
-                                            },
+                                                                                },
                                         )
                                     }
                                 }
@@ -736,8 +696,7 @@ fun TextEditorScreen(
                         viewModel.save()
                     } else {
                         editing = true
-                        headerOffsetPx = 0f
-                    }
+                                }
                 },
             )
         }
@@ -840,8 +799,7 @@ fun TextEditorScreen(
                         discardDialog = false
                         viewModel.setContent(state.original)
                         editing = false
-                        headerOffsetPx = 0f
-                    },
+                                },
                 ) {
                     Text(
                         text = stringResource(R.string.editor_discard),

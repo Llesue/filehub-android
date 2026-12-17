@@ -69,6 +69,22 @@ class FileHubApiDirSizeTest {
     }
 
     @Test
+    fun partialLowerBoundKeepsRefreshingFlag() = runBlocking {
+        server.enqueue(
+            MockResponse().setBody(
+                """{"status":"ready","size":123456,"indexed":true,"partial":true,
+                   "stale":true,"refreshing":true,"error":"indexed directory size is partial"}""",
+            ),
+        )
+        val result = api().dirSize(1, "archive")
+        assertEquals("ready", result.status)
+        assertEquals(123456L, result.size)
+        assertEquals(true, result.partial)
+        assertEquals(true, result.stale)
+        assertEquals(true, result.refreshing)
+    }
+
+    @Test
     fun readyLocalScanParsesActualUsageAndHardlinks() = runBlocking {
         server.enqueue(
             MockResponse().setBody(

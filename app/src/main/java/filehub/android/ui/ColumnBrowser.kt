@@ -222,6 +222,33 @@ fun ColumnBrowserScreen(
         if (updated != current) columnNav.replaceLast(updated)
     }
 
+    LaunchedEffect(files.path, files.root?.id) {
+        val root = files.root ?: return@LaunchedEffect
+        val profile = files.profile ?: return@LaunchedEffect
+        val current = columnNav.columns.value
+        val last = current.lastOrNull() ?: return@LaunchedEffect
+        val entries = last.level as? ColumnLevel.Entries
+        if (entries != null && entries.path == files.path && entries.root.id == root.id) {
+            return@LaunchedEffect
+        }
+        val rootsColumn = current.firstOrNull { it.level is ColumnLevel.Roots }
+            ?: ColumnSnapshot(level = ColumnLevel.Roots(profile.id), serverId = profile.id)
+        val title = if (files.path.isEmpty()) root.alias else files.path.substringAfterLast('/')
+        columnNav.set(
+            listOf(
+                rootsColumn,
+                ColumnSnapshot(
+                    level = ColumnLevel.Entries(root, files.path),
+                    serverId = profile.id,
+                    title = title,
+                    sort = files.sort,
+                    order = files.order,
+                    view = files.view,
+                ),
+            ),
+        )
+    }
+
     fun openRoot(root: FileRoot) {
         val profile = session.active ?: return
         val rootsColumn = columnNav.columns.value.firstOrNull {
@@ -346,6 +373,8 @@ fun ColumnBrowserScreen(
                 onSaved = filesViewModel::refresh,
                 allowEditing = textEntry.writable && !files.readOnly && hasHardwareKeyboard(),
                 markdownImages = filesViewModel.markdownImageContext(textEntry, path),
+                onOpenLink = filesViewModel::openMarkdownTarget,
+                allowTaskToggle = textEntry.writable && !files.readOnly,
             )
         } else {
             DocumentLoading(
