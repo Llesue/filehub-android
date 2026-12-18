@@ -145,7 +145,7 @@ class TransferRepository(
     private fun resolveMeta(uri: Uri, fallbackMime: String?, mtimeOverride: Long?): Meta {
         var name = uri.lastPathSegment?.substringAfterLast('/') ?: "upload.bin"
         var size = -1L
-        var mtime = mtimeOverride ?: now()
+        var mtime = normalizeMtimeSeconds(mtimeOverride) ?: now()
         var mime = fallbackMime ?: context.contentResolver.getType(uri) ?: "application/octet-stream"
         if (uri.scheme == "content") {
             context.contentResolver.query(
@@ -163,13 +163,13 @@ class TransferRepository(
                 }
             }
             if (mtimeOverride == null) {
-                mtime = queryContentMtime(uri) ?: now()
+                mtime = normalizeMtimeSeconds(queryContentMtime(uri)) ?: now()
             }
         } else if (uri.scheme == "file") {
             uri.path?.let { File(it) }?.takeIf { it.isFile }?.let {
                 name = it.name
                 size = it.length()
-                mtime = it.lastModified() / 1000
+                mtime = normalizeMtimeSeconds(it.lastModified()) ?: now()
             }
         }
         if (size < 0) {
@@ -182,7 +182,7 @@ class TransferRepository(
             }
             size = target.length()
             if (mtimeOverride == null && uri.scheme != "content") {
-                mtime = target.lastModified() / 1000
+                mtime = normalizeMtimeSeconds(target.lastModified()) ?: now()
             }
             mime = fallbackMime ?: context.contentResolver.getType(uri) ?: "application/octet-stream"
             return Meta(name = name, size = size, mtime = mtime, mime = mime, localUri = Uri.fromFile(target).toString())
@@ -191,18 +191,20 @@ class TransferRepository(
     }
 
     private fun queryContentMtime(uri: Uri): Long? {
-        queryLong(uri, MediaStore.MediaColumns.DATE_MODIFIED)?.takeIf { it > 0 }?.let {
-            return it * 1000
+        // MediaStore.DATE_MODIFIED is Unix seconds.
+        queryLong(uri, MediaStore.MediaColumns.DATE_MODIFIED)?.let {
+            normalizeMtimeSeconds(it)?.let { seconds -> return seconds }
         }
-        queryLong(uri, MediaStore.MediaColumns.DATE_TAKEN)?.takeIf { it > 0 }?.let {
-            return it
+        // DATE_TAKEN and the document-provider columns are milliseconds.
+        queryLong(uri, MediaStore.MediaColumns.DATE_TAKEN)?.let {
+            normalizeMtimeSeconds(it)?.let { seconds -> return seconds }
         }
-        queryLong(uri, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-            ?.takeIf { it > 0 }
-            ?.let { return it }
+        queryLong(uri, DocumentsContract.Document.COLUMN_LAST_MODIFIED)?.let {
+            normalizeMtimeSeconds(it)?.let { seconds -> return seconds }
+        }
         return runCatching {
-            DocumentFile.fromSingleUri(context, uri)?.lastModified()?.takeIf { it > 0 }
-        }.getOrNull()
+            DocumentFile.fromSingleUri(context, uri)?.lastModified()
+        }.getOrNull()?.let(::normalizeMtimeSeconds)
     }
 
     private fun queryLong(uri: Uri, column: String): Long? = runCatching {

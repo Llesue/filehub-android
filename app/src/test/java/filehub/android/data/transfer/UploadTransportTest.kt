@@ -6,6 +6,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -109,6 +110,31 @@ class UploadTransportTest {
         val create = server.takeRequest()
         assertEquals("/api/v1/uploads/lost", create.path)
         assertEquals("POST", server.takeRequest().method)
+    }
+
+    @Test
+    fun createUploadNormalizesMillisecondMtimeToSeconds() = runTest {
+        server.enqueue(json("""{"upload_id":"up-mtime","chunk_size":4,"chunks":1}"""))
+        server.enqueue(MockResponse().setResponseCode(200))
+        server.enqueue(json("""{"path":"file.bin","size":4,"verified":false}"""))
+
+        ChunkedUploadTransport(api()).upload(
+            UploadRequest(
+                rootId = 3,
+                path = "",
+                filename = "file.bin",
+                totalSize = 4,
+                mtime = 1_700_000_000_000L,
+                readChunk = { _, length -> ByteArray(length.toInt()) },
+            ),
+        )
+
+        val create = server.takeRequest()
+        assertEquals("POST", create.method)
+        assertEquals("/api/v1/uploads", create.path)
+        val body = create.body.readUtf8()
+        assertTrue(body.contains("\"mtime\":1700000000"))
+        assertFalse(body.contains("\"mtime\":1700000000000"))
     }
 
     @Test

@@ -147,7 +147,7 @@ internal class ChunkedUploadTransport(
         filename = request.filename,
         totalSize = request.totalSize,
         chunkSize = chunkSize,
-        mtime = request.mtime,
+        mtime = normalizeMtimeSeconds(request.mtime),
         sha256 = request.sha256,
         verify = request.verify,
     )
