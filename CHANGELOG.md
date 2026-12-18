@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.5 - 2026-12-18
+
+### Fixed
+
+- Files uploaded from Android document pickers keep their original modification time instead of being stored at the filesystem's far-future limit (shown as 419 years later). Upload mtimes are now converted to Unix seconds and normalized before sending, including already queued transfers.
+
 ## v0.2.4 - 2026-12-18
 
 ### Added
