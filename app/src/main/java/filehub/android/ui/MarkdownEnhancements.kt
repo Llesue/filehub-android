@@ -465,8 +465,14 @@ internal class MarkdownTextView(context: Context) : AppCompatTextView(context) {
     private var downX = 0f
     private var downY = 0f
     private var downTask: MarkdownTaskSpan? = null
+    private var downTable: ScrollableTableRowSpan? = null
     private var downCode: String? = null
     private var longPressed = false
+
+    private var tableDragMode = TableDragMode.NONE
+    private var lastTableX = 0f
+
+    private enum class TableDragMode { NONE, HORIZONTAL, VERTICAL }
 
     private val longPressRunnable = Runnable {
         val code = downCode ?: return@Runnable
@@ -480,33 +486,106 @@ internal class MarkdownTextView(context: Context) : AppCompatTextView(context) {
         return true
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        refreshTableWidths(w)
+    }
+
+    fun refreshTableWidths(width: Int = this.width) {
+        if (width <= 0) return
+        val sp = text as? Spanned ?: return
+        val spans = sp.getSpans(0, sp.length, ScrollableTableRowSpan::class.java)
+        if (spans.isEmpty()) return
+        val available = (width - totalPaddingLeft - totalPaddingRight).coerceAtLeast(1)
+        val seen = mutableSetOf<ScrollableTableState>()
+        var changed = false
+        spans.forEach { span ->
+            if (seen.add(span.state) && span.state.setViewportWidth(available)) {
+                changed = true
+            }
+        }
+        if (changed) {
+            post {
+                requestLayout()
+                invalidate()
+            }
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
                 downY = event.y
                 longPressed = false
+                tableDragMode = TableDragMode.NONE
                 removeCallbacks(longPressRunnable)
                 val task = findMarkdownTaskAt(this, event.x, event.y)
                 downTask = task
+                downTable = null
+                downCode = null
                 if (task != null) {
-                    downCode = null
                     return true
                 }
-                val code = findMarkdownCodeBlockAt(this, event.x, event.y)
+                val table = findMarkdownTableAt(this, event.x, event.y)
+                downTable = table
+                val code = if (table == null) {
+                    findMarkdownCodeBlockAt(this, event.x, event.y)
+                } else {
+                    null
+                }
                 downCode = code
                 if (code != null) {
                     postDelayed(longPressRunnable, ViewConfiguration.getLongPressTimeout().toLong())
                 }
-                return super.onTouchEvent(event)
+                val superHandled = super.onTouchEvent(event)
+                return if (table != null) true else superHandled
             }
             MotionEvent.ACTION_MOVE -> {
+                val task = downTask
+                if (task != null) {
+                    if (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop) {
+                        downTask = null
+                    } else {
+                        return true
+                    }
+                }
+                val table = downTable
+                if (table != null) {
+                    when (tableDragMode) {
+                        TableDragMode.NONE -> {
+                            val dx = event.x - downX
+                            val dy = event.y - downY
+                            if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                                downCode = null
+                                removeCallbacks(longPressRunnable)
+                                if (abs(dx) > abs(dy)) {
+                                    tableDragMode = TableDragMode.HORIZONTAL
+                                    parent?.requestDisallowInterceptTouchEvent(true)
+                                    cancelSuperTouch(event)
+                                    lastTableX = event.x
+                                    if (table.state.scrollBy(dx)) invalidate()
+                                } else {
+                                    tableDragMode = TableDragMode.VERTICAL
+                                        downTable = null
+                                    return super.onTouchEvent(event)
+                                }
+                            }
+                            return true
+                        }
+                        TableDragMode.HORIZONTAL -> {
+                            val dx = event.x - lastTableX
+                            lastTableX = event.x
+                            if (table.state.scrollBy(dx)) invalidate()
+                            return true
+                        }
+                        TableDragMode.VERTICAL -> return super.onTouchEvent(event)
+                    }
+                }
                 if (abs(event.x - downX) > touchSlop || abs(event.y - downY) > touchSlop) {
-                    downTask = null
                     downCode = null
                     removeCallbacks(longPressRunnable)
                 }
-                if (downTask != null) return true
                 return super.onTouchEvent(event)
             }
             MotionEvent.ACTION_UP -> {
@@ -522,6 +601,20 @@ internal class MarkdownTextView(context: Context) : AppCompatTextView(context) {
                     }
                     return true
                 }
+                val table = downTable
+                val dragMode = tableDragMode
+                downTable = null
+                tableDragMode = TableDragMode.NONE
+                if (dragMode == TableDragMode.HORIZONTAL) {
+                    return true
+                }
+                if (table != null && !moved) {
+                    val rowTop = tableRowTop(this, table)
+                    val tableX = event.x - totalPaddingLeft + table.state.scrollX
+                    if (table.clickLink(this, tableX, event.y - rowTop)) {
+                        return true
+                    }
+                }
                 if (longPressed) {
                     longPressed = false
                     downCode = null
@@ -533,11 +626,20 @@ internal class MarkdownTextView(context: Context) : AppCompatTextView(context) {
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPressRunnable)
                 downTask = null
+                downTable = null
                 downCode = null
                 longPressed = false
+                tableDragMode = TableDragMode.NONE
                 return super.onTouchEvent(event)
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun cancelSuperTouch(event: MotionEvent) {
+        val cancel = MotionEvent.obtain(event)
+        cancel.action = MotionEvent.ACTION_CANCEL
+        super.onTouchEvent(cancel)
+        cancel.recycle()
     }
 }

@@ -11,13 +11,16 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
@@ -36,6 +39,7 @@ import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -45,10 +49,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -109,7 +115,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import filehub.android.R
+import filehub.android.core.model.MarkdownHeading
 import filehub.android.core.model.MarkdownLinkTarget
+import filehub.android.core.model.extractMarkdownOutline
 import filehub.android.ui.theme.LocalWarningColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -136,6 +144,7 @@ private val EncodingCycle = listOf(
     "iso-8859-1",
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TextEditorScreen(
     viewModel: TextEditorViewModel,
@@ -180,6 +189,10 @@ fun TextEditorScreen(
     var findQuery by remember { mutableStateOf("") }
     var findIndex by remember { mutableIntStateOf(0) }
     var findFocusRequest by remember { mutableIntStateOf(0) }
+    var outlineSheet by remember { mutableStateOf(false) }
+    var outline by remember { mutableStateOf<List<MarkdownHeading>>(emptyList()) }
+    val outlineController = remember { MarkdownOutlineController() }
+    val outlineState = remember { MarkdownOutlineState() }
     val documentPath = viewModel.preferenceKey()
     var wrap by remember(documentPath) {
         mutableStateOf(EditorWrapPreference.read(context, documentPath))
@@ -264,6 +277,26 @@ fun TextEditorScreen(
         }
     }
 
+    LaunchedEffect(viewModel.isMarkdown, state.content, editing) {
+        if (!viewModel.isMarkdown) {
+            outline = emptyList()
+            return@LaunchedEffect
+        }
+        if (editing) delay(250)
+        val source = if (editing) {
+            state.content
+        } else {
+            state.content.take(MARKDOWN_PREVIEW_MAX_CHARS)
+        }
+        outline = extractMarkdownOutline(source)
+    }
+
+    LaunchedEffect(outline.size) {
+        if (outline.isNotEmpty()) {
+            outlineState.activeIndex = outlineState.activeIndex.coerceIn(0, outline.lastIndex)
+        }
+    }
+
     LaunchedEffect(state.justSaved) {
         if (state.justSaved) {
             onSaved?.invoke()
@@ -328,6 +361,18 @@ fun TextEditorScreen(
         scrollToMatch(state.content, layoutResult, vertical, horizontal, wrap, match.start, scope)
     }
 
+    fun jumpToOutline(index: Int) {
+        val heading = outline.getOrNull(index) ?: return
+        val offset = heading.offset.coerceIn(0, state.content.length)
+        if (editing) {
+            fieldValue = fieldValue.copy(selection = TextRange(offset))
+            textFocus.requestFocus()
+            scrollToMatch(state.content, layoutResult, vertical, horizontal, wrap, offset, scope)
+        } else {
+            outlineController.jumpTo(index)
+        }
+    }
+
     val canUndo = remember(historyVersion) { history.canUndo }
     val canRedo = remember(historyVersion) { history.canRedo }
     val charCount = remember(state.content) {
@@ -339,6 +384,8 @@ fun TextEditorScreen(
     val contentTopPadding = with(density) {
         headerHeightPx.coerceAtLeast(0).toDp()
     }
+    val isMarkdown = viewModel.isMarkdown
+    val showOutline = isMarkdown && outline.size >= 2
 
     Surface(
         modifier = Modifier
@@ -361,11 +408,13 @@ fun TextEditorScreen(
                 .fillMaxSize()
                 .imePadding(),
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
+                val sideOutline = showOutline && maxWidth >= 760.dp
+                val outlineWidth = if (maxWidth >= 1000.dp) 240.dp else 220.dp
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -384,18 +433,23 @@ fun TextEditorScreen(
                         ErrorNotice(message = message, onDismiss = viewModel::clearSaveError)
                     }
 
-                    Box(
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth()
-                            .clipToBounds(),
+                            .fillMaxWidth(),
                     ) {
                         Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.TopCenter,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clipToBounds(),
                         ) {
-                        Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
-                        when {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.TopCenter,
+                            ) {
+                                Box(modifier = Modifier.widthIn(max = 880.dp).fillMaxSize()) {
+                                    when {
                             state.loading && state.content.isEmpty() -> Box(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center,
@@ -454,6 +508,12 @@ fun TextEditorScreen(
                                     null
                                 },
                                 onOpenLink = onOpenLink,
+                                outlineController = outlineController,
+                                onActiveHeadingChange = { index ->
+                                    if (outlineState.activeIndex != index) {
+                                        outlineState.activeIndex = index
+                                    }
+                                },
                             )
                             isCode -> CodePreviewBlock(
                                 content = state.content,
@@ -473,8 +533,30 @@ fun TextEditorScreen(
                                     .fillMaxSize()
                                     .background(palette.background),
                             )
+                                    }
+                                }
+                            }
                         }
-                        }
+                        if (sideOutline) {
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .fillMaxHeight()
+                                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)),
+                            )
+                            Surface(
+                                modifier = Modifier
+                                    .width(outlineWidth)
+                                    .fillMaxHeight(),
+                                color = palette.background,
+                            ) {
+                                MarkdownOutlinePane(
+                                    outline = outline,
+                                    state = outlineState,
+                                    onJump = { index -> jumpToOutline(index) },
+                                    modifier = Modifier.fillMaxHeight(),
+                                )
+                            }
                         }
                     }
                 }
@@ -509,6 +591,14 @@ fun TextEditorScreen(
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.titleMedium,
                             )
+                            if (showOutline && !sideOutline) {
+                                IconButton(onClick = { outlineSheet = true }) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.List,
+                                        contentDescription = stringResource(R.string.editor_outline),
+                                    )
+                                }
+                            }
                             if (editing) {
                                 IconButton(
                                     onClick = {
@@ -698,6 +788,22 @@ fun TextEditorScreen(
                         editing = true
                                 }
                 },
+            )
+        }
+    }
+
+    if (outlineSheet && showOutline) {
+        ModalBottomSheet(onDismissRequest = { outlineSheet = false }) {
+            MarkdownOutlinePane(
+                outline = outline,
+                state = outlineState,
+                onJump = { index ->
+                    outlineSheet = false
+                    jumpToOutline(index)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp),
             )
         }
     }

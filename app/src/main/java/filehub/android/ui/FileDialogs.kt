@@ -1556,7 +1556,7 @@ private class SwipePlayerView(context: Context) : PlayerView(context) {
 }
 
 @Composable
-fun MarkdownPreview(
+internal fun MarkdownPreview(
     markdown: String,
     textColor: Color,
     linkColor: Color,
@@ -1564,6 +1564,8 @@ fun MarkdownPreview(
     images: MarkdownImageContext? = null,
     onMarkdownChange: ((String) -> Unit)? = null,
     onOpenLink: ((MarkdownLinkTarget) -> Unit)? = null,
+    outlineController: MarkdownOutlineController? = null,
+    onActiveHeadingChange: ((Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -1587,6 +1589,7 @@ fun MarkdownPreview(
             ?: android.graphics.Typeface.MONOSPACE
     }
     val currentOnOpenLink = androidx.compose.runtime.rememberUpdatedState(onOpenLink)
+    val currentOnActiveHeading = androidx.compose.runtime.rememberUpdatedState(onActiveHeadingChange)
     val defaultLinkResolver = remember { io.noties.markwon.LinkResolverDef() }
     val markdownStyle = MarkdownStyle(
         primaryColor = scheme.primary.toArgb(),
@@ -1599,6 +1602,20 @@ fun MarkdownPreview(
         taskLeadingMarginPx = with(density) { 36.dp.toPx() },
         taskStrokePx = with(density) { 2.dp.toPx() },
         taskRadiusPx = with(density) { 4.dp.toPx() },
+    )
+    val tableStyle = MarkdownTableStyle(
+        textColor = textColor.toArgb(),
+        headerBackgroundColor = surfaceVariant.copy(alpha = 0.55f).toArgb(),
+        oddRowBackgroundColor = android.graphics.Color.TRANSPARENT,
+        evenRowBackgroundColor = android.graphics.Color.TRANSPARENT,
+        borderColor = outline.copy(alpha = 0.6f).toArgb(),
+        borderWidthPx = with(density) { 1.dp.roundToPx() }.coerceAtLeast(1),
+        cellPaddingPx = with(density) { 8.dp.toPx() },
+        minColumnWidthPx = with(density) { 96.dp.toPx() },
+        maxColumnWidthPx = with(density) { 360.dp.toPx() },
+        scrollbarColor = scheme.onSurfaceVariant.copy(alpha = 0.55f).toArgb(),
+        scrollbarTrackColor = outline.copy(alpha = 0.25f).toArgb(),
+        scrollbarHeightPx = with(density) { 3.dp.toPx() },
     )
     val markwon = remember(
         context,
@@ -1615,6 +1632,7 @@ fun MarkdownPreview(
         images,
         maxImageWidth,
         markdownStyle,
+        tableStyle,
     ) {
         val codeBackground = surfaceVariant.copy(alpha = 0.55f).toArgb()
         val border = outline.copy(alpha = 0.6f).toArgb()
@@ -1658,17 +1676,7 @@ fun MarkdownPreview(
                     }
                 }
             })
-            .usePlugin(
-                io.noties.markwon.ext.tables.TablePlugin.create { builder ->
-                    builder
-                        .tableCellPadding(with(density) { 8.dp.roundToPx() })
-                        .tableBorderColor(border)
-                        .tableBorderWidth(with(density) { 1.dp.roundToPx() })
-                        .tableHeaderRowBackgroundColor(codeBackground)
-                        .tableOddRowBackgroundColor(android.graphics.Color.TRANSPARENT)
-                        .tableEvenRowBackgroundColor(android.graphics.Color.TRANSPARENT)
-                },
-            )
+            .usePlugin(MarkdownTablePlugin(tableStyle, maxImageWidth))
             .usePlugin(MarkdownEnhancementsPlugin(markdownStyle))
             .usePlugin(io.noties.markwon.linkify.LinkifyPlugin.create())
             .apply {
@@ -1742,9 +1750,16 @@ fun MarkdownPreview(
                     view.setTextColor(textColor.toArgb())
                     view.setLinkTextColor(linkColor.toArgb())
                     markwon.setMarkdown(view, renderedMarkdown)
+                    view.refreshTableWidths()
                     if (previousScrollY > 0) {
                         scroll.post { scroll.scrollTo(0, previousScrollY) }
                     }
+                }
+                outlineController?.let { controller ->
+                    controller.onActiveHeading = { index ->
+                        currentOnActiveHeading.value?.invoke(index)
+                    }
+                    controller.attach(scroll, view, renderedHeadingStarts(view))
                 }
             },
             modifier = Modifier
@@ -1754,7 +1769,7 @@ fun MarkdownPreview(
     }
 }
 
-private const val MARKDOWN_PREVIEW_MAX_CHARS = 300_000
+internal const val MARKDOWN_PREVIEW_MAX_CHARS = 300_000
 
 @Composable
 internal fun PdfPreview(

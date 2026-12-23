@@ -630,6 +630,7 @@
     <string name="preview_reload">重新加载</string>
     <string name="markdown_code_copied">已复制代码</string>
     <string name="markdown_preview_truncated">文档较大，仅预览前 300,000 个字符。</string>
+    <string name="editor_outline">大纲</string>
     <string name="preview_wrap">自动换行</string>
     <string name="preview_no_wrap">不换行</string>
     <string name="preview_try_encoding">换个编码试试</string>

@@ -672,6 +672,7 @@
     <string name="preview_reload">Reload</string>
     <string name="markdown_code_copied">Code copied</string>
     <string name="markdown_preview_truncated">Document is large; showing the first 300,000 characters.</string>
+    <string name="editor_outline">Outline</string>
     <string name="preview_wrap">Wrap lines</string>
     <string name="preview_no_wrap">No wrap</string>
     <string name="preview_try_encoding">Try another encoding</string>

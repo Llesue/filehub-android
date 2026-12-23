@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -116,8 +115,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import filehub.android.BuildConfig
@@ -376,77 +373,30 @@ fun FileBrowserScreen(
         if (profile != null && root != null) {
             val path = if (state.path.isEmpty()) textEntry.name else "${state.path}/${textEntry.name}"
             val text = state.textPreview
-            if (tabletMode) {
-                Dialog(
-                    onDismissRequest = viewModel::closePreview,
-                    properties = DialogProperties(
-                        usePlatformDefaultWidth = false,
-                        decorFitsSystemWindows = false,
-                        dismissOnBackPress = false,
-                        dismissOnClickOutside = false,
-                    ),
-                ) {
-                    HideDialogStatusBar()
-                    Surface(
-                        modifier = Modifier
-                            .widthIn(max = 1100.dp)
-                            .fillMaxWidth(0.92f)
-                            .fillMaxHeight(0.9f),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.background,
-                        tonalElevation = 8.dp,
-                    ) {
-                        if (text != null) {
-                            DocumentHost(
-                                profile = profile,
-                                root = root,
-                                path = path,
-                                entry = textEntry,
-                                initialText = text,
-                                session = state.previewSession,
-                                onClose = viewModel::closePreview,
-                                onSaved = viewModel::refresh,
-                                allowEditing = textEntry.writable && !state.readOnly,
-                                markdownImages = viewModel.markdownImageContext(textEntry, path),
-                                onOpenLink = viewModel::openMarkdownTarget,
-                            )
-                        } else {
-                            DocumentLoading(
-                                name = textEntry.name,
-                                loading = state.previewLoading,
-                                error = state.previewError,
-                                onClose = viewModel::closePreview,
-                                onRetry = { viewModel.reloadPreviewText(state.previewEncoding) },
-                            )
-                        }
-                    }
-                }
+            if (text != null) {
+                DocumentHost(
+                    profile = profile,
+                    root = root,
+                    path = path,
+                    entry = textEntry,
+                    initialText = text,
+                    session = state.previewSession,
+                    onClose = viewModel::closePreview,
+                    onSaved = viewModel::refresh,
+                    allowEditing = textEntry.writable && !state.readOnly,
+                    markdownImages = viewModel.markdownImageContext(textEntry, path),
+                    onOpenLink = viewModel::openMarkdownTarget,
+                )
             } else {
-                if (text != null) {
-                    DocumentHost(
-                        profile = profile,
-                        root = root,
-                        path = path,
-                        entry = textEntry,
-                        initialText = text,
-                        session = state.previewSession,
-                        onClose = viewModel::closePreview,
-                        onSaved = viewModel::refresh,
-                        allowEditing = textEntry.writable && !state.readOnly,
-                        markdownImages = viewModel.markdownImageContext(textEntry, path),
-                        onOpenLink = viewModel::openMarkdownTarget,
-                    )
-                } else {
-                    DocumentLoading(
-                        name = textEntry.name,
-                        loading = state.previewLoading,
-                        error = state.previewError,
-                        onClose = viewModel::closePreview,
-                        onRetry = { viewModel.reloadPreviewText(state.previewEncoding) },
-                    )
-                }
-                return
+                DocumentLoading(
+                    name = textEntry.name,
+                    loading = state.previewLoading,
+                    error = state.previewError,
+                    onClose = viewModel::closePreview,
+                    onRetry = { viewModel.reloadPreviewText(state.previewEncoding) },
+                )
             }
+            return
         }
     }
 
