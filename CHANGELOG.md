@@ -1,5 +1,18 @@
 # Changelog
 
+## v1.0.0 - 2026-12-24
+
+Development has reached expectations, so FileHub Android is leaving frequent-update mode. Issues and suggestions are still welcome.
+
+### Added
+
+- Markdown tables wider than the viewport scroll horizontally on their own with bounded column widths, continuous borders, clickable cell links and a scrollbar hint; narrow tables keep fitting the screen.
+- Tablet wide mode shows Markdown inline in the right content pane with the root/remote sidebar kept on the left and an outline pane on the right. The outline supports heading jump, active-heading highlight and an outline sheet on narrower screens.
+
+### Fixed
+
+- Photo sync no longer retries forever with `content hash does not match` when a failed entry's MediaStore size or mtime was stale: failed entries refresh metadata, hashes report the actual bytes read, stale entries migrate, and hash mismatches clear cached hashes and upload IDs.
+
 ## v0.2.5 - 2026-12-18
 
 ### Fixed
