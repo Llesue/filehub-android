@@ -373,6 +373,9 @@ interface PhotoSyncDao {
     @Query("DELETE FROM photo_sync_entries WHERE profileId = :profileId")
     suspend fun clearEntries(profileId: String)
 
+    @Query("DELETE FROM photo_sync_entries WHERE profileId = :profileId AND signature = :signature")
+    suspend fun deleteEntry(profileId: String, signature: String)
+
     @Query("SELECT COUNT(*) FROM photo_sync_entries WHERE profileId = :profileId AND status != 'done'")
     suspend fun pendingCount(profileId: String): Int
 }

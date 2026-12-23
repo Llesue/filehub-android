@@ -238,7 +238,8 @@ class PhotoSyncWorker(
             currentAction = "scan",
             clearCurrentItem = true,
         )
-        val entries = repo.entries(profileId).associateBy { it.signature }
+        val storedEntries = repo.entries(profileId)
+        val entries = storedEntries.associateBy { it.signature }.toMutableMap()
         val albums = repo.selectedAlbums(config)
         val scanStartedAt = now()
         val albumsChanged = config.lastFullScanAt > 0 &&
@@ -273,9 +274,40 @@ class PhotoSyncWorker(
                 SyncBlockReason.NETWORK,
             )
         }
-        val pendingPhotos = entries.values
-            .filter { it.status != STATUS_DONE && (albums == null || it.bucketId in albums) }
-            .mapNotNull { MediaScanner.photoFromEntry(applicationContext, it) }
+        val pendingPhotos = mutableListOf<MediaPhoto>()
+        val staleSignatures = mutableListOf<String>()
+        val migratedEntries = mutableListOf<PhotoSyncEntryEntity>()
+        storedEntries.filter { it.status != STATUS_DONE }.forEach { entry ->
+            if (albums != null && entry.bucketId !in albums) return@forEach
+            val refreshed = MediaScanner.photoFromEntry(applicationContext, entry) ?: return@forEach
+            pendingPhotos += refreshed
+            if (refreshed.signature == entry.signature) return@forEach
+            staleSignatures += entry.signature
+            entries.remove(entry.signature)
+            if (!entries.containsKey(refreshed.signature)) {
+                val migrated = entry.copy(
+                    signature = refreshed.signature,
+                    localId = refreshed.localId,
+                    bucketId = refreshed.bucketId,
+                    album = refreshed.album,
+                    relativePath = refreshed.relativePath,
+                    name = refreshed.name,
+                    size = refreshed.size,
+                    mtime = refreshed.mtime,
+                    mimeType = refreshed.mimeType,
+                    uploadId = null,
+                    bytesDone = 0,
+                    sha256 = null,
+                    hashSize = 0,
+                    hashMtime = 0,
+                    hashVersion = 0,
+                )
+                entries[migrated.signature] = migrated
+                migratedEntries += migrated
+            }
+        }
+        staleSignatures.forEach { repo.deleteEntry(profileId, it) }
+        migratedEntries.forEach { repo.saveEntry(it) }
         val merged = (scanned + pendingPhotos).distinctBy { it.localId }
         val metered = NetworkStatus.isMetered(applicationContext)
         val photosAllowed = !config.photosWifiOnly || !metered
@@ -385,7 +417,8 @@ class PhotoSyncWorker(
         }
 
         val batchStartedAt = System.currentTimeMillis()
-        for ((index, photo) in photos.withIndex()) {
+        for ((index, loopPhoto) in photos.withIndex()) {
+            var photo = loopPhoto
             val state = repo.runs.current(profileId, SyncRunKind.PHOTO)
             if (state == null || state.runId != run.runId || !state.syncPhase.isActive) {
                 return Result.success()
@@ -485,24 +518,53 @@ class PhotoSyncWorker(
                     }
                 }
                 publish(baseBytes, currentItem, "verify", true)
-                val cachedHash = existing?.cachedHash(photo.size, photo.mtime, hashVersion)
-                val sha256 = if (hashSupported) {
-                    cachedHash ?: SyncHasher.sha256(applicationContext, photo.uri.toString())
-                        ?.also { hash ->
-                            repo.saveHash(
-                                profileId = profileId,
-                                signature = photo.signature,
-                                sha256 = hash,
-                                size = photo.size,
-                                mtime = photo.mtime,
-                                hashVersion = hashVersion,
-                            )
-                        }
+                val cachedHash = if (photo.size > 0) {
+                    existing?.cachedHash(photo.size, photo.mtime, hashVersion)
                 } else {
                     null
                 }
+                val computedHash = if (hashSupported && cachedHash == null) {
+                    SyncHasher.hash(applicationContext, photo.uri.toString())
+                } else {
+                    null
+                }
+                val sha256 = if (hashSupported) cachedHash ?: computedHash?.sha256 else null
                 if (hashSupported && sha256 == null) {
                     error("cannot read photo for hashing")
+                }
+                if (computedHash != null && computedHash.bytesRead > 0 && computedHash.bytesRead != photo.size) {
+                    val oldSignature = photo.signature
+                    photo = photo.copy(size = computedHash.bytesRead)
+                    if (oldSignature != photo.signature) {
+                        val oldEntry = entries.remove(oldSignature)
+                        existing = entries[photo.signature]
+                        if (oldEntry != null) {
+                            repo.deleteEntry(profileId, oldSignature)
+                            val migrated = oldEntry.copy(
+                                signature = photo.signature,
+                                size = photo.size,
+                                uploadId = null,
+                                bytesDone = 0,
+                                sha256 = sha256,
+                                hashSize = photo.size,
+                                hashMtime = photo.mtime,
+                                hashVersion = hashVersion,
+                            )
+                            existing = migrated
+                            entries[photo.signature] = migrated
+                            repo.saveEntry(migrated)
+                        }
+                    }
+                }
+                if (hashSupported && computedHash != null && sha256 != null) {
+                    repo.saveHash(
+                        profileId = profileId,
+                        signature = photo.signature,
+                        sha256 = sha256,
+                        size = photo.size,
+                        mtime = photo.mtime,
+                        hashVersion = hashVersion,
+                    )
                 }
                 val target = selectRemoteTarget(
                     api = api,
@@ -656,7 +718,15 @@ class PhotoSyncWorker(
                     ),
                     SyncLogStore.LEVEL_ERROR,
                 )
-                savePhotoFailure(repo, profileId, config, photo, existing, failure)
+                savePhotoFailure(
+                    repo,
+                    profileId,
+                    config,
+                    photo,
+                    existing,
+                    failure,
+                    clearHash = error.code == "HASH_MISMATCH",
+                )
                 if (error.statusCode == 401 || error.statusCode == 403 || error.code == "QUOTA_EXCEEDED") {
                     val reason = if (error.statusCode == 401) {
                         SyncBlockReason.AUTH_FAILED
@@ -973,6 +1043,7 @@ class PhotoSyncWorker(
         photo: MediaPhoto,
         existing: PhotoSyncEntryEntity?,
         failure: String,
+        clearHash: Boolean = false,
     ) {
         val current = repo.entry(profileId, photo.signature) ?: existing
         val fallback = entry(
@@ -986,12 +1057,24 @@ class PhotoSyncWorker(
             uploadId = current?.uploadId,
             remotePath = current?.remotePath,
         )
+        val saved = (current ?: fallback).copy(
+            status = STATUS_ERROR,
+            error = failure,
+            updatedAt = now(),
+        )
         repo.saveEntry(
-            (current ?: fallback).copy(
-                status = STATUS_ERROR,
-                error = failure,
-                updatedAt = now(),
-            ),
+            if (clearHash) {
+                saved.copy(
+                    sha256 = null,
+                    hashSize = 0,
+                    hashMtime = 0,
+                    hashVersion = 0,
+                    uploadId = null,
+                    bytesDone = 0,
+                )
+            } else {
+                saved
+            },
         )
     }
 

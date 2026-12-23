@@ -179,6 +179,9 @@ class PhotoSyncRepository(
 
     suspend fun saveEntry(entry: PhotoSyncEntryEntity) = dao.saveEntry(entry)
 
+    suspend fun deleteEntry(profileId: String, signature: String) =
+        dao.deleteEntry(profileId, signature)
+
     suspend fun saveHash(
         profileId: String,
         signature: String,

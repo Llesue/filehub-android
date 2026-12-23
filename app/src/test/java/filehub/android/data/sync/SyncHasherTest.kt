@@ -26,6 +26,16 @@ class SyncHasherTest {
     }
 
     @Test
+    fun `digest reports bytes read`() = runBlocking {
+        val result = SyncHasher.digestWithSize(ByteArrayInputStream("abc".toByteArray()))
+        assertEquals(3L, result.bytesRead)
+        assertEquals(
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            result.sha256,
+        )
+    }
+
+    @Test
     fun `hashes input larger than the read buffer`() = runBlocking {
         val bytes = ByteArray(3 * 1024 * 1024) { (it % 251).toByte() }
         val first = SyncHasher.digest(ByteArrayInputStream(bytes))
