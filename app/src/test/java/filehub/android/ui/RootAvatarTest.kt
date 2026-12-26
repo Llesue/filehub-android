@@ -2,7 +2,9 @@ package filehub.android.ui
 
 import filehub.android.core.model.FileRoot
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RootAvatarTest {
@@ -47,6 +49,14 @@ class RootAvatarTest {
         assertNull(remoteAvatarUrl("", remote))
         assertNull(remoteAvatarUrl("https://example.com", remote.copy(mountId = null)))
         assertNull(remoteAvatarUrl("https://example.com", remote.copy(remoteAvatarVersion = 0)))
+    }
+
+    @Test
+    fun onDeviceRootIsDistinctFromServerLocalRoot() {
+        val serverLocal = root(kind = "local")
+        val onDevice = serverLocal.copy(id = -1, alias = "Local storage", kind = "on_device")
+        assertFalse(isOnDeviceRoot(serverLocal))
+        assertTrue(isOnDeviceRoot(onDevice))
     }
 
     private fun root(

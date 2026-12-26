@@ -56,37 +56,54 @@ class PhotoSyncWorker(
         val repo = (applicationContext as FileHubApplication).container.photoSyncRepository
 
         val own = SyncLocks.photo(profileId)
-        if (!own.tryLock()) return Result.success()
-        return try {
-            val shared = SyncLocks.shared(profileId)
-            if (shared.isLocked) {
-                val queued = repo.runs.begin(
-                    profileId,
-                    SyncRunKind.PHOTO,
-                    trigger,
-                    phase = SyncPhase.QUEUED,
-                )
-                repo.runs.progress(queued, blockReason = SyncBlockReason.ANOTHER_RUN)
-                val config = repo.config(profileId)
-                PhotoSyncNotifications.update(
-                    applicationContext,
-                    SyncNotificationState(
-                        phase = SyncPhase.QUEUED,
-                        serverName = config?.serverName.orEmpty(),
-                        blockReason = SyncBlockReason.ANOTHER_RUN,
-                    ),
-                    profileId,
-                )
-            }
-            try {
-                shared.withLock { runSync(profileId, trigger, forceFullScan) }
+        if (trigger == "batch") {
+            return try {
+                own.withLock {
+                    runWithSharedLock(profileId, trigger, forceFullScan, repo)
+                }
             } catch (error: CancellationException) {
                 withContext(NonCancellable) { finalizeCancelled(profileId) }
                 throw error
             }
+        }
+        if (!own.tryLock()) return Result.success()
+        return try {
+            runWithSharedLock(profileId, trigger, forceFullScan, repo)
+        } catch (error: CancellationException) {
+            withContext(NonCancellable) { finalizeCancelled(profileId) }
+            throw error
         } finally {
             own.unlock()
         }
+    }
+
+    private suspend fun runWithSharedLock(
+        profileId: String,
+        trigger: String,
+        forceFullScan: Boolean,
+        repo: PhotoSyncRepository,
+    ): Result {
+        val shared = SyncLocks.shared(profileId)
+        if (shared.isLocked && trigger != "batch") {
+            val queued = repo.runs.begin(
+                profileId,
+                SyncRunKind.PHOTO,
+                trigger,
+                phase = SyncPhase.QUEUED,
+            )
+            repo.runs.progress(queued, blockReason = SyncBlockReason.ANOTHER_RUN)
+            val config = repo.config(profileId)
+            PhotoSyncNotifications.update(
+                applicationContext,
+                SyncNotificationState(
+                    phase = SyncPhase.QUEUED,
+                    serverName = config?.serverName.orEmpty(),
+                    blockReason = SyncBlockReason.ANOTHER_RUN,
+                ),
+                profileId,
+            )
+        }
+        return shared.withLock { runSync(profileId, trigger, forceFullScan) }
     }
 
     private suspend fun runSync(
@@ -96,6 +113,12 @@ class PhotoSyncWorker(
     ): Result {
         val app = applicationContext as FileHubApplication
         val repo = app.container.photoSyncRepository
+        val continuationRunId = if (trigger == "batch") {
+            inputData.getString("runId")?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        if (trigger == "batch" && continuationRunId == null) return Result.success()
         val config = repo.config(profileId) ?: return Result.success()
         if (!config.enabled) {
             repo.runs.current(profileId, SyncRunKind.PHOTO)?.let { run ->
@@ -107,17 +130,64 @@ class PhotoSyncWorker(
             return Result.success()
         }
 
-        val run = repo.runs.begin(profileId, SyncRunKind.PHOTO, trigger)
-        repo.logs.log(
-            profileId,
-            SyncRunKind.PHOTO,
-            applicationContext.getString(
-                R.string.sync_log_started,
-                SyncText.trigger(applicationContext, trigger),
-                "${config.rootAlias}:${config.remotePath}",
-            ),
-            SyncLogStore.LEVEL_START,
-        )
+        val continuationRun = if (continuationRunId != null) {
+            val current = repo.runs.current(profileId, SyncRunKind.PHOTO)
+            if (current == null || current.runId != continuationRunId) return Result.success()
+            if (current.stopRequested || current.cancelRequested ||
+                current.syncPhase == SyncPhase.STOPPING ||
+                current.syncPhase == SyncPhase.CANCELLING
+            ) {
+                val cancel = current.cancelRequested ||
+                    current.syncPhase == SyncPhase.CANCELLING
+                return finishInterrupted(
+                    repo,
+                    current,
+                    config,
+                    if (cancel) SyncPhase.CANCELLED else SyncPhase.STOPPED,
+                    if (cancel) SyncCancelReason.USER_CANCEL else SyncCancelReason.USER_STOP,
+                    done = current.succeeded,
+                    failed = current.failed,
+                    skippedFiles = current.skipped,
+                    bytesDone = current.bytesDone,
+                    uploaded = current.uploaded,
+                    renamed = current.conflicts,
+                )
+            }
+            if (current.syncPhase != SyncPhase.CONTINUING) return Result.success()
+            current
+        } else {
+            null
+        }
+        val continuation = continuationRun != null
+        val cursor = if (continuation) inputData.getString("cursor").orEmpty() else ""
+        var hadWifiSkipped = continuation && inputData.getBoolean("hadSkipped", false)
+        val run = continuationRun ?: repo.runs.begin(profileId, SyncRunKind.PHOTO, trigger)
+        if (!continuation) {
+            repo.logs.log(
+                profileId,
+                SyncRunKind.PHOTO,
+                applicationContext.getString(
+                    R.string.sync_log_started,
+                    SyncText.trigger(applicationContext, trigger),
+                    "${config.rootAlias}:${config.remotePath}",
+                ),
+                SyncLogStore.LEVEL_START,
+            )
+        } else if (targetChanged(repo, config)) {
+            return finishInterrupted(
+                repo,
+                run,
+                config,
+                SyncPhase.CANCELLED,
+                SyncCancelReason.TARGET_CHANGED,
+                done = run.succeeded,
+                failed = run.failed,
+                skippedFiles = run.skipped,
+                bytesDone = run.bytesDone,
+                uploaded = run.uploaded,
+                renamed = run.conflicts,
+            )
+        }
 
         if (!hasPhotoPermission(config)) {
             val message = applicationContext.getString(R.string.photo_sync_permission)
@@ -316,26 +386,34 @@ class PhotoSyncWorker(
             if (photo.isVideo) videosAllowed else photosAllowed
         }
         val skipped = merged.size - photos.size
-        if (skipped > 0 && metered) {
-            PhotoSyncScheduler.enqueueWifiCatchUp(applicationContext, config)
+        if (skipped > 0) {
+            hadWifiSkipped = true
+            if (metered) {
+                PhotoSyncScheduler.enqueueWifiCatchUp(applicationContext, config)
+            }
         }
-        if (skipped == 0) {
-            repo.updateScanState(
-                profileId = profileId,
-                lastScanAt = (scanStartedAt - 1).coerceAtLeast(0),
-                lastMaxId = merged.maxOfOrNull { it.localId } ?: config.lastMaxId,
-                lastFullScanAt = if (fullScan) scanStartedAt else config.lastFullScanAt,
-                lastScanAlbums = config.albumsJson,
-            )
+        val orderedPhotos = photos.sortedBy {
+            photoSyncBatchKey(it.localId, it.signature)
         }
-        val bytesTotal = photos.sumOf { it.size }
+        val remainingPhotos = orderedPhotos.filter {
+            cursor.isEmpty() || photoSyncBatchKey(it.localId, it.signature) > cursor
+        }
+        val total = if (continuation) run.total else orderedPhotos.size
+        val bytesTotal = if (continuation) {
+            run.bytesTotal
+        } else {
+            orderedPhotos.sumOf { it.size }
+        }
         repo.logs.log(
             profileId,
             SyncRunKind.PHOTO,
             applicationContext.getString(
                 R.string.sync_log_scan_photos,
                 photos.size,
-                android.text.format.Formatter.formatShortFileSize(applicationContext, bytesTotal),
+                android.text.format.Formatter.formatShortFileSize(
+                    applicationContext,
+                    photos.sumOf { it.size },
+                ),
             ),
         )
         if (skipped > 0) {
@@ -352,29 +430,96 @@ class PhotoSyncWorker(
                 SyncRunKind.PHOTO,
                 applicationContext.getString(R.string.sync_log_no_changes),
             )
-            return finishCompleted(repo, run, config, 0, 0, skipped, 0, 0, 0, 0)
         }
-        repo.runs.progress(
-            run,
-            phase = SyncPhase.SYNCING,
-            total = photos.size,
-            bytesTotal = bytesTotal,
-            skipped = skipped,
-            clearCurrentItem = true,
+        return executePhotoBatch(
+            PhotoSyncApply(
+                repo = repo,
+                api = api,
+                config = config,
+                run = run,
+                profileId = profileId,
+                remoteDirs = remoteDirs,
+                photos = remainingPhotos,
+                entries = entries,
+                hashSupported = hashSupported,
+                hashBatch = hashBatch,
+                uploadVerify = uploadVerify,
+                forceFullScan = forceFullScan,
+                total = total,
+                bytesTotal = bytesTotal,
+                wifiSkipped = skipped,
+                hadWifiSkipped = hadWifiSkipped,
+                maxLocalId = merged.maxOfOrNull { it.localId } ?: config.lastMaxId,
+                fullScan = fullScan,
+            ),
         )
+    }
+
+
+    private data class PhotoSyncApply(
+        val repo: PhotoSyncRepository,
+        val api: FileHubApi,
+        val config: PhotoSyncConfigEntity,
+        val run: SyncRunEntity,
+        val profileId: String,
+        val remoteDirs: RemoteDirEnsurer,
+        val photos: List<MediaPhoto>,
+        val entries: MutableMap<String, PhotoSyncEntryEntity>,
+        val hashSupported: Boolean,
+        val hashBatch: Boolean,
+        val uploadVerify: Boolean,
+        val forceFullScan: Boolean,
+        val total: Int,
+        val bytesTotal: Long,
+        val wifiSkipped: Int,
+        val hadWifiSkipped: Boolean,
+        val maxLocalId: Long,
+        val fullScan: Boolean,
+    )
+
+    private suspend fun executePhotoBatch(spec: PhotoSyncApply): Result {
+        val repo = spec.repo
+        val api = spec.api
+        val config = spec.config
+        val run = spec.run
+        val profileId = spec.profileId
+        val remoteDirs = spec.remoteDirs
+        val photos = spec.photos
+        val entries = spec.entries
+        val hashSupported = spec.hashSupported
+        val hashBatch = spec.hashBatch
+        val uploadVerify = spec.uploadVerify
+        val forceFullScan = spec.forceFullScan
+        val total = spec.total
+        val bytesTotal = spec.bytesTotal
 
         val remoteNames = mutableMapOf<String, MutableMap<String, Long>>()
-        var done = 0
-        var failed = 0
+        var done = run.succeeded
+        var failed = run.failed
         var alreadyOnServer = 0
-        var uploaded = 0
-        var skippedFiles = 0
-        var renamed = 0
-        var bytesDone = 0L
+        var uploaded = run.uploaded
+        var skippedFiles = run.skipped
+        var renamed = run.conflicts
+        var bytesDone = run.bytesDone
         var lastNotifyAt = 0L
-        var lastNotifyBytes = 0L
+        var lastNotifyBytes = bytesDone
         var lastTickAt = System.currentTimeMillis()
         var speed = 0L
+        if (photos.isNotEmpty()) {
+            repo.runs.progress(
+                run,
+                phase = SyncPhase.SYNCING,
+                total = total,
+                bytesTotal = bytesTotal,
+                processed = done + failed,
+                succeeded = done,
+                uploaded = uploaded,
+                skipped = skippedFiles,
+                failed = failed,
+                conflicts = renamed,
+                clearCurrentItem = true,
+            )
+        }
 
         suspend fun publish(bytes: Long, item: String?, action: String?, force: Boolean) {
             val current = System.currentTimeMillis()
@@ -403,7 +548,7 @@ class PhotoSyncWorker(
                 applicationContext,
                 SyncNotificationState(
                     phase = SyncPhase.SYNCING,
-                    total = photos.size,
+                    total = total,
                     processed = done + failed,
                     failed = failed,
                     bytesTotal = bytesTotal,
@@ -416,9 +561,12 @@ class PhotoSyncWorker(
             )
         }
 
+        var batchWorkCount = 0
+        var lastProcessedKey: String? = null
         val batchStartedAt = System.currentTimeMillis()
         for ((index, loopPhoto) in photos.withIndex()) {
             var photo = loopPhoto
+            val currentKey = photoSyncBatchKey(loopPhoto.localId, loopPhoto.signature)
             val state = repo.runs.current(profileId, SyncRunKind.PHOTO)
             if (state == null || state.runId != run.runId || !state.syncPhase.isActive) {
                 return Result.success()
@@ -433,8 +581,10 @@ class PhotoSyncWorker(
                     if (stop) SyncCancelReason.USER_STOP else SyncCancelReason.USER_CANCEL,
                     done,
                     failed,
-                    skipped,
+                    skippedFiles,
                     bytesDone,
+                    uploaded = uploaded,
+                    renamed = renamed,
                 )
             }
             if (targetChanged(repo, config)) {
@@ -446,19 +596,31 @@ class PhotoSyncWorker(
                     SyncCancelReason.TARGET_CHANGED,
                     done,
                     failed,
-                    skipped,
+                    skippedFiles,
                     bytesDone,
+                    uploaded = uploaded,
+                    renamed = renamed,
                 )
             }
-            if (index > 0 && (
-                    index >= BATCH_MAX_FILES ||
+            if (batchWorkCount > 0 && (
+                    batchWorkCount >= BATCH_MAX_FILES ||
                         System.currentTimeMillis() - batchStartedAt >= BATCH_WINDOW_MS
                     )
             ) {
-                PhotoSyncScheduler.enqueueBatchContinuation(applicationContext, config)
-                return finishCompleted(
-                    repo, run, config, done, failed, skipped, uploaded, skippedFiles, renamed,
-                    bytesDone, continuation = true,
+                return checkpointPhotoBatch(
+                    repo = repo,
+                    run = run,
+                    config = config,
+                    done = done,
+                    failed = failed,
+                    uploaded = uploaded,
+                    skippedFiles = skippedFiles,
+                    renamed = renamed,
+                    bytesDone = bytesDone,
+                    total = total,
+                    bytesTotal = bytesTotal,
+                    cursor = lastProcessedKey ?: "",
+                    hadWifiSkipped = spec.hadWifiSkipped,
                 )
             }
 
@@ -514,6 +676,8 @@ class PhotoSyncWorker(
                         alreadyOnServer += 1
                         bytesDone = baseBytes + photo.size
                         publish(bytesDone, currentItem, "skip", true)
+                        lastProcessedKey = currentKey
+                        batchWorkCount += 1
                         continue
                     }
                 }
@@ -602,6 +766,8 @@ class PhotoSyncWorker(
                     alreadyOnServer += 1
                     bytesDone = baseBytes + photo.size
                     publish(bytesDone, currentItem, "skip", true)
+                    lastProcessedKey = currentKey
+                    batchWorkCount += 1
                     continue
                 }
                 if (hashBatch && sha256 != null) {
@@ -638,6 +804,8 @@ class PhotoSyncWorker(
                         alreadyOnServer += 1
                         bytesDone = baseBytes + photo.size
                         publish(bytesDone, currentItem, "skip", true)
+                        lastProcessedKey = currentKey
+                        batchWorkCount += 1
                         continue
                     }
                 }
@@ -704,6 +872,12 @@ class PhotoSyncWorker(
                         config,
                         applicationContext.getString(R.string.sync_remote_offline),
                         SyncBlockReason.REMOTE_OFFLINE,
+                        done = done,
+                        failed = failed,
+                        bytesDone = baseBytes,
+                        uploaded = uploaded,
+                        skippedFiles = skippedFiles,
+                        renamed = renamed,
                     )
                 }
                 failed += 1
@@ -743,8 +917,10 @@ class PhotoSyncWorker(
                         disable = error.statusCode == 401,
                         done = done,
                         failed = failed,
-                        skipped = skipped,
                         bytesDone = baseBytes,
+                        uploaded = uploaded,
+                        skippedFiles = skippedFiles,
+                        renamed = renamed,
                     )
                 }
             } catch (error: Exception) {
@@ -770,7 +946,7 @@ class PhotoSyncWorker(
                     applicationContext.getString(
                         R.string.sync_log_progress,
                         done + failed,
-                        photos.size,
+                        total,
                         currentItem,
                     ),
                 )
@@ -781,6 +957,8 @@ class PhotoSyncWorker(
                 null,
                 force = index == photos.lastIndex || bytesDone == bytesTotal,
             )
+            lastProcessedKey = currentKey
+            batchWorkCount += 1
         }
 
         if (alreadyOnServer > 0) {
@@ -790,17 +968,28 @@ class PhotoSyncWorker(
                 applicationContext.getString(R.string.sync_log_existing, alreadyOnServer),
             )
         }
+        if (!spec.hadWifiSkipped) {
+            repo.updateScanState(
+                profileId = profileId,
+                lastScanAt = (run.startedAt - 1).coerceAtLeast(0),
+                lastMaxId = maxOf(config.lastMaxId, spec.maxLocalId),
+                lastFullScanAt = if (spec.fullScan) run.startedAt else config.lastFullScanAt,
+                lastScanAlbums = config.albumsJson,
+            )
+        }
         return finishCompleted(
             repo,
             run,
             config,
             done,
             failed,
-            skipped,
+            spec.wifiSkipped,
             uploaded,
             skippedFiles,
             renamed,
             bytesDone,
+            total,
+            bytesTotal,
         )
     }
 
@@ -1126,6 +1315,70 @@ class PhotoSyncWorker(
             current.albumSubfolders != config.albumSubfolders
     }
 
+    private suspend fun checkpointPhotoBatch(
+        repo: PhotoSyncRepository,
+        run: SyncRunEntity,
+        config: PhotoSyncConfigEntity,
+        done: Int,
+        failed: Int,
+        uploaded: Int,
+        skippedFiles: Int,
+        renamed: Int,
+        bytesDone: Long,
+        total: Int,
+        bytesTotal: Long,
+        cursor: String,
+        hadWifiSkipped: Boolean,
+    ): Result {
+        val processed = done + failed
+        repo.runs.progress(
+            run,
+            phase = SyncPhase.CONTINUING,
+            total = total,
+            bytesTotal = bytesTotal,
+            processed = processed,
+            succeeded = done,
+            uploaded = uploaded,
+            downloaded = 0,
+            skipped = skippedFiles,
+            failed = failed,
+            conflicts = renamed,
+            bytesDone = bytesDone,
+            clearCurrentItem = true,
+            clearBlockReason = true,
+        )
+        repo.logs.log(
+            config.profileId,
+            SyncRunKind.PHOTO,
+            applicationContext.getString(
+                R.string.sync_log_batch_checkpoint,
+                processed,
+            ),
+            SyncLogStore.LEVEL_START,
+        )
+        PhotoSyncNotifications.update(
+            applicationContext,
+            SyncNotificationState(
+                phase = SyncPhase.CONTINUING,
+                total = total,
+                processed = processed,
+                failed = failed,
+                bytesTotal = bytesTotal,
+                bytesDone = bytesDone,
+                serverName = config.serverName,
+            ),
+            config.profileId,
+        )
+        PhotoSyncScheduler.enqueueBatchContinuation(
+            applicationContext,
+            config,
+            run.runId,
+            cursor,
+            hadWifiSkipped,
+        )
+        return Result.success()
+    }
+
     private suspend fun finishCompleted(
         repo: PhotoSyncRepository,
         run: SyncRunEntity,
@@ -1137,10 +1390,14 @@ class PhotoSyncWorker(
         skippedFiles: Int,
         renamed: Int,
         bytesDone: Long,
-        continuation: Boolean = false,
+        total: Int,
+        bytesTotal: Long,
     ): Result {
+        val processed = done + failed
+        val finalTotal = total.takeIf { it > 0 } ?: (processed + skipped)
+        val finalBytesDone = if (total > 0) bytesTotal else bytesDone
         val result = buildString {
-            append(applicationContext.getString(R.string.photo_sync_result, done, done + failed))
+            append(applicationContext.getString(R.string.photo_sync_result, done, processed))
             if (skipped > 0) {
                 append(" · ")
                 append(applicationContext.getString(R.string.sync_waiting_wifi, skipped))
@@ -1151,22 +1408,13 @@ class PhotoSyncWorker(
         } else {
             null
         }
-        if (continuation) {
-            repo.logs.log(
-                config.profileId,
-                SyncRunKind.PHOTO,
-                applicationContext.getString(R.string.sync_log_batch_checkpoint, done + failed),
-                SyncLogStore.LEVEL_START,
-            )
-        }
         repo.updateOutcome(config.profileId, now(), result, error)
-        val total = run.total.takeIf { it > 0 } ?: (done + failed + skipped)
         val brief = buildList {
             add(
                 applicationContext.getString(
                     R.string.sync_brief_total,
-                    total,
-                    android.text.format.Formatter.formatShortFileSize(applicationContext, bytesDone),
+                    finalTotal,
+                    android.text.format.Formatter.formatShortFileSize(applicationContext, finalBytesDone),
                 ),
             )
             add(applicationContext.getString(R.string.sync_brief_duration, durationText(run.startedAt)))
@@ -1182,9 +1430,6 @@ class PhotoSyncWorker(
             if (failed > 0) {
                 add(applicationContext.getString(R.string.sync_brief_failed, failed))
             }
-            if (continuation) {
-                add(applicationContext.getString(R.string.sync_batch_progress, done + failed))
-            }
         }.joinToString("\n")
         repo.logs.log(
             config.profileId,
@@ -1196,27 +1441,28 @@ class PhotoSyncWorker(
                 else -> SyncLogStore.LEVEL_SUCCESS
             },
         )
+        val phase = if (failed > 0) SyncPhase.PARTIAL else SyncPhase.COMPLETED
         repo.runs.finish(
             run,
-            if (failed > 0) SyncPhase.PARTIAL else SyncPhase.COMPLETED,
-            processed = done + failed,
+            phase,
+            processed = processed,
             succeeded = done,
             uploaded = uploaded,
             downloaded = 0,
             skipped = skippedFiles,
             failed = failed,
             conflicts = renamed,
-            bytesDone = bytesDone,
+            bytesDone = finalBytesDone,
         )
         PhotoSyncNotifications.finished(
             applicationContext,
             SyncNotificationState(
-                phase = if (failed > 0) SyncPhase.PARTIAL else SyncPhase.COMPLETED,
-                total = done + failed,
-                processed = done + failed,
+                phase = phase,
+                total = finalTotal,
+                processed = processed,
                 failed = failed,
-                bytesTotal = bytesDone,
-                bytesDone = bytesDone,
+                bytesTotal = finalBytesDone,
+                bytesDone = finalBytesDone,
                 serverName = config.serverName,
                 summary = result,
             ),
@@ -1233,8 +1479,10 @@ class PhotoSyncWorker(
         reason: SyncCancelReason,
         done: Int,
         failed: Int,
-        skipped: Int,
+        skippedFiles: Int,
         bytesDone: Long,
+        uploaded: Int,
+        renamed: Int,
     ): Result {
         repo.logs.log(
             config.profileId,
@@ -1255,8 +1503,11 @@ class PhotoSyncWorker(
             reason = reason,
             processed = done + failed,
             succeeded = done,
-            skipped = skipped,
+            uploaded = uploaded,
+            downloaded = 0,
+            skipped = skippedFiles,
             failed = failed,
+            conflicts = renamed,
             bytesDone = bytesDone,
         )
         PhotoSyncNotifications.finished(
@@ -1314,10 +1565,12 @@ class PhotoSyncWorker(
         reason: SyncBlockReason,
         retry: Boolean = true,
         disable: Boolean = false,
-        done: Int = 0,
-        failed: Int = 0,
-        skipped: Int = 0,
-        bytesDone: Long = 0,
+        done: Int = run.succeeded,
+        failed: Int = run.failed,
+        bytesDone: Long = run.bytesDone,
+        uploaded: Int? = null,
+        skippedFiles: Int? = null,
+        renamed: Int? = null,
     ): Result {
         repo.updateOutcome(config.profileId, now(), null, message)
         repo.logs.log(
@@ -1336,15 +1589,22 @@ class PhotoSyncWorker(
             blockReason = reason,
             processed = done + failed,
             succeeded = done,
+            uploaded = uploaded,
+            downloaded = 0,
+            skipped = skippedFiles,
             failed = failed,
-            skipped = skipped,
+            conflicts = renamed,
             bytesDone = bytesDone,
         )
         PhotoSyncNotifications.finished(
             applicationContext,
             SyncNotificationState(
                 phase = SyncPhase.FAILED,
+                total = run.total,
+                processed = done + failed,
                 failed = failed,
+                bytesTotal = run.bytesTotal,
+                bytesDone = bytesDone,
                 serverName = config.serverName,
                 blockReason = reason,
                 summary = message,

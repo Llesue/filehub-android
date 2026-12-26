@@ -17,6 +17,11 @@ class LayoutMetricsTest {
     }
 
     @Test
+    fun narrowSplitWindowDoesNotForceWideShell() {
+        assertEquals(ShellMode.Compact, shellModeFor(500, 800, 720))
+    }
+
+    @Test
     fun phonesKeepCompactAndLandscapeShells() {
         assertEquals(ShellMode.Compact, shellModeFor(390, 853, 390))
         assertEquals(ShellMode.Landscape, shellModeFor(853, 390, 390))

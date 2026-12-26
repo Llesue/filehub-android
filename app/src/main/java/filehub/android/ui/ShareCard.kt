@@ -30,6 +30,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
@@ -448,6 +452,14 @@ fun ShareCardDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+        val imageHeight = minOf(maxWidth * 0.92f / 0.75f, maxHeight * 0.62f)
+            .coerceAtLeast(120.dp)
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
@@ -461,7 +473,7 @@ fun ShareCardDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(0.75f)
+                            .height(imageHeight)
                             .pointerInput(image) {
                                 detectTapGestures(onLongPress = { save() })
                             }
@@ -477,16 +489,15 @@ fun ShareCardDialog(
                         Image(
                             bitmap = image.asImageBitmap(),
                             contentDescription = stringResource(R.string.share_qr),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(0.75f),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                 } else {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(0.75f),
+                            .height(imageHeight),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (error) {
@@ -529,6 +540,7 @@ fun ShareCardDialog(
                     }
                 }
             }
+        }
         }
     }
 }

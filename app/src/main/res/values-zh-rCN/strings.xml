@@ -2,6 +2,108 @@
 <resources>
     <string name="app_name">FileHub</string>
 
+    <string name="local_files_path">路径</string>
+
+    <string name="local_files_action_authorize">授权本地存储</string>
+
+    <string name="local_files_error_invalid_file">文件无效或不受支持</string>
+    <string name="local_files_error_image_too_large">图片过大，无法编辑</string>
+
+    <string name="local_files_detail_read_only">只读</string>
+    <string name="local_files_detail_duration">时长</string>
+    <string name="local_files_detail_resolution">分辨率</string>
+    <string name="local_files_detail_bitrate">码率</string>
+    <string name="local_files_detail_folder_summary">%1$s 项 · %2$s</string>
+
+    <string name="local_files_search_hint">搜索当前目录及子目录</string>
+
+    <string name="local_files_task_copying">正在复制…</string>
+    <string name="local_files_task_moving">正在移动…</string>
+    <string name="local_files_zip_conflict_body">已存在同名 ZIP 压缩包：</string>
+
+    <string name="local_files_previous">上一项</string>
+    <string name="local_files_next">下一项</string>
+
+    <string name="local_files_open_with">用其他应用打开</string>
+
+    <string name="local_storage_volume">存储卷</string>
+
+    <string name="local_files_error_invalid_path">路径无效</string>
+    <string name="local_files_error_outside_root">路径超出本地存储范围</string>
+    <string name="local_files_error_not_directory">目标不是文件夹</string>
+    <string name="local_files_error_not_found">文件或文件夹不存在</string>
+    <string name="local_files_error_already_exists">同名项目已存在</string>
+    <string name="local_files_error_cannot_open">无法打开本地存储</string>
+    <string name="local_files_error_cannot_create">无法创建项目</string>
+    <string name="local_files_error_cannot_rename">无法重命名项目</string>
+    <string name="local_files_error_cannot_delete">无法删除项目</string>
+    <string name="local_files_error_cannot_read">无法读取文件</string>
+    <string name="local_files_error_cannot_write">无法写入文件</string>
+    <string name="local_storage_removable">外接存储</string>
+
+    <string name="local_files_action_reauthorize">重新授权</string>
+    <string name="local_files_error_same_folder">不能复制或移动到同一目录或自身子目录</string>
+    <string name="local_files_message_local_copied">已复制 %1$d 项</string>
+    <string name="local_files_message_local_moved">已移动 %1$d 项</string>
+    <string name="local_files_message_saved">已保存</string>
+    <string name="local_files_archive_cancelled">已取消</string>
+    <string name="local_files_archive_done">完成</string>
+    <string name="local_files_conflict_title">目标已有同名文件</string>
+    <string name="local_files_conflict_body">目标目录中已存在：</string>
+    <string name="local_files_conflict_keep_both">保留两者</string>
+    <string name="local_files_conflict_overwrite">覆盖</string>
+    <string name="local_files_image_info">图片</string>
+
+    <string name="local_storage_enable">开启本地存储</string>
+    <string name="local_storage_title">本地存储</string>
+    <string name="local_storage_badge">本机</string>
+    <string name="local_directory_authorize_title">允许访问本地目录？</string>
+    <string name="local_directory_authorize_body">FileHub 需要“所有文件访问权限”才能在此设备上浏览和管理文件。只有你打开“本地存储”入口时才会访问本地文件。</string>
+    <string name="local_directory_permission_denied">未授予本地目录访问权限</string>
+    <string name="local_files_empty">此文件夹为空</string>
+    <string name="local_files_working">正在处理…</string>
+    <string name="local_files_error_permission">本地存储权限不可用，请重新开启本地存储或授予存储访问权限。</string>
+    <string name="local_files_error_operation">操作失败</string>
+    <string name="local_files_error_invalid_name">名称无效</string>
+    <string name="local_files_error_not_zip">请选择 ZIP 文件解压</string>
+    <string name="local_files_error_too_many">文件数量过多</string>
+    <string name="local_files_error_too_large">解压后体积过大</string>
+    <string name="local_files_error_bad_zip">ZIP 文件无效</string>
+    <string name="local_files_error_move_root">不能移动服务器根目录</string>
+    <string name="local_files_open_failed">没有可以打开此文件的应用</string>
+    <string name="local_files_selected_count">已选 %1$d 项</string>
+    <string name="local_files_remote_root_folder">服务器</string>
+    <string name="local_files_action_import_copy">从服务器复制</string>
+    <string name="local_files_action_import_move">从服务器移动</string>
+    <string name="local_files_message_queued">已将 %1$d 个文件加入上传队列</string>
+    <string name="local_files_message_move_queued">已将 %1$d 个文件加入上传队列，全部成功后删除本地源</string>
+    <string name="local_files_message_import_queued">已将 %1$d 个文件加入下载队列</string>
+    <string name="local_files_message_import_move_queued">已将 %1$d 个文件加入下载队列，全部成功后删除服务器源</string>
+    <string name="local_files_confirm_delete_title">删除选中项？</string>
+    <string name="local_files_confirm_delete_body">将删除 %1$d 项，此操作不可恢复。</string>
+
+    <string name="share_target_label">上传到 FileHub</string>
+    <string name="share_upload_screen_title">上传到 FileHub</string>
+    <string name="share_upload_preparing">正在准备文件…</string>
+    <string name="share_upload_no_files">没有可上传的文件。请从其他应用分享文件，或使用“用其他应用打开”。</string>
+    <string name="share_upload_too_many">一次最多上传 %1$d 个文件，多出的文件已跳过。</string>
+    <string name="share_upload_not_enough_space">存储空间不足，无法暂存此文件。</string>
+    <string name="share_upload_stage_failed">无法读取此文件</string>
+    <string name="share_upload_login_required_title">请先登录</string>
+    <string name="share_upload_login_required_body">请先打开 FileHub 并连接服务器，再分享文件。</string>
+    <string name="share_upload_open_app">打开 FileHub</string>
+    <string name="share_upload_files">文件（%1$d）</string>
+    <plurals name="share_upload_total">
+        <item quantity="other">%1$d 个文件 · %2$s</item>
+    </plurals>
+    <string name="share_upload_target">上传到</string>
+    <string name="share_upload_action">上传</string>
+    <plurals name="share_upload_queued">
+        <item quantity="other">已将 %1$d 个文件加入上传队列</item>
+    </plurals>
+    <string name="share_upload_enqueue_failed">无法加入上传队列</string>
+    <string name="share_upload_no_roots">当前账号没有可写且在线的存储。</string>
+
     <string name="tab_servers">服务器</string>
     <string name="tab_browse">浏览</string>
     <string name="tab_my">我的</string>
@@ -49,6 +151,12 @@
     <string name="browse_no_roots">该账号还没有分配目录。</string>
 
     <string name="my_account">账号</string>
+    <string name="my_quick_actions">快捷入口</string>
+    <string name="my_settings">设置</string>
+    <string name="my_action_transfers_desc">上传、下载与任务</string>
+    <string name="my_action_photo_sync_desc">相册自动备份</string>
+    <string name="my_action_folder_sync_desc">手机与服务器同步</string>
+    <string name="my_action_shares_desc">管理分享链接</string>
     <string name="my_server">服务器</string>
     <string name="my_logout">退出登录</string>
     <string name="my_token_expiry">登录有效期</string>
@@ -240,8 +348,43 @@
     <string name="photo_sync_save_failed">保存相册同步设置失败</string>
     <string name="folder_sync_channel">目录同步</string>
     <string name="folder_sync_screen">目录同步</string>
+    <string name="folder_sync_task_name">任务名称</string>
+    <string name="folder_sync_new_task">新建同步任务</string>
+    <string name="folder_sync_empty_title">还没有目录同步任务</string>
+    <string name="folder_sync_empty_body">创建一个任务，把手机文件夹和服务器目录保持同步。</string>
+    <string name="folder_sync_delete_task">删除任务</string>
+    <string name="folder_sync_delete_task_title">删除同步任务？</string>
+    <string name="folder_sync_delete_task_body">任务及其同步基线、日志、冲突记录会被删除，手机和服务器上的文件不会删除。</string>
+    <string name="folder_sync_delete_failed">无法删除同步任务</string>
+    <string name="folder_sync_overlap_error">目标或本地文件夹与另一个同步任务重叠</string>
+    <string name="folder_sync_disabled_status">已关闭</string>
     <string name="folder_sync_local">本地文件夹</string>
     <string name="folder_sync_choose">选择文件夹</string>
+    <string name="folder_sync_choose_saf">系统文件夹选择器</string>
+    <string name="folder_sync_local_mode_saf">通过系统文件夹选择器授权（SAF）。</string>
+    <string name="folder_sync_local_mode_file">已获得文件访问权限，可选择整个共享存储、Download 等受限目录。</string>
+    <string name="folder_sync_local_info_cd">本地文件夹访问说明</string>
+    <string name="folder_sync_local_info_title">本地文件夹访问说明</string>
+    <string name="folder_sync_local_info_body">Android 11+ 授权文件访问权限后，可直接选择内部存储根目录、Download 等受限目录，下载也会保留原修改时间。未授权或 Android 10 时使用系统文件夹选择器（SAF），下载时间会变成当前时间。目录同步只访问你选择的文件夹，不会在后台扫描其他文件。</string>
+    <string name="folder_sync_local_mode_legacy">当前使用系统文件夹模式（SAF）。重新选择文件夹会切换到文件访问模式。</string>
+    <string name="folder_sync_local_mode_file_missing">文件访问权限已关闭，重新授权后请重新选择目录。</string>
+    <string name="folder_sync_file_access_title">允许文件访问？</string>
+    <string name="folder_sync_file_access_body">授权文件访问权限后可选内部存储根目录、Download 等受限目录，并保留修改时间。不授权则使用系统文件夹选择器，但下载不保留修改时间。</string>
+    <string name="folder_sync_file_access_continue">继续授权</string>
+    <string name="folder_sync_file_access_denied">未授予文件访问权限，仍可使用系统文件夹选择器。</string>
+    <string name="folder_sync_file_access_revoked">文件访问权限已关闭，重新授权前目录同步无法运行。</string>
+    <string name="folder_sync_file_access_grant">重新授权文件访问</string>
+    <string name="folder_sync_file_access_unavailable_title">Android 10 暂不支持</string>
+    <string name="folder_sync_file_access_unavailable_body">Android 10 不支持所有文件访问权限，请继续使用系统文件夹选择器（SAF）。</string>
+    <string name="folder_sync_file_access_settings_failed">无法打开系统权限设置</string>
+    <string name="folder_sync_error_local_permission">存储访问权限已失效，请在目录同步设置中重新授权。</string>
+    <string name="local_storage_root">内部存储</string>
+    <string name="local_folder_picker_title">选择本地文件夹</string>
+    <string name="local_folder_picker_up">上一级</string>
+    <string name="local_folder_picker_empty">没有子文件夹</string>
+    <string name="local_folder_picker_select">选择此文件夹</string>
+    <string name="local_folder_picker_unreadable">无法读取此文件夹</string>
+    <string name="sync_block_local_permission">存储访问权限已失效</string>
     <string name="folder_sync_mode">方向</string>
     <string name="folder_sync_mode_upload">手机 → 服务器</string>
     <string name="folder_sync_mode_download">服务器 → 手机</string>
@@ -668,6 +811,7 @@
     <string name="sync_phase_queued">排队中</string>
     <string name="sync_phase_scanning">正在扫描</string>
     <string name="sync_phase_syncing">正在同步 %1$d / %2$d</string>
+    <string name="sync_phase_continuing">继续同步 %1$d / %2$d</string>
     <string name="sync_phase_stopping">正在停止…</string>
     <string name="sync_phase_cancelling">正在取消…</string>
     <string name="sync_phase_stopped">已停止</string>

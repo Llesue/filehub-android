@@ -9,6 +9,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import filehub.android.R
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.decodeFromString
@@ -77,6 +78,9 @@ class PhotoSyncRepository(
     suspend fun updateConfig(config: PhotoSyncConfigEntity) = dao.saveConfig(config)
 
     suspend fun reconcileSchedules() {
+        val staleProfiles = runs.legacyIncompletePhotoProfileIds()
+        runs.clearLegacyIncompletePhotoRuns()
+        staleProfiles.forEach { dao.clearOutcome(it) }
         dao.configs().forEach { config ->
             if (config.enabled) {
                 PhotoSyncScheduler.ensurePeriodic(context, config)
@@ -139,8 +143,41 @@ class PhotoSyncRepository(
 
     /** User asked to stop or cancel the current run; the worker writes the final phase. */
     suspend fun requestStop(profileId: String, cancel: Boolean) {
+        val waitingBatch = runs.current(profileId, SyncRunKind.PHOTO)
+            ?.takeIf { it.syncPhase == SyncPhase.CONTINUING }
         runs.requestStop(profileId, SyncRunKind.PHOTO, stop = !cancel, cancel = cancel)
         PhotoSyncScheduler.cancelAll(context, profileId)
+        if (waitingBatch != null) {
+            val phase = if (cancel) SyncPhase.CANCELLED else SyncPhase.STOPPED
+            val reason = if (cancel) SyncCancelReason.USER_CANCEL else SyncCancelReason.USER_STOP
+            runs.finish(waitingBatch, phase, reason = reason)
+            logs.log(
+                profileId,
+                SyncRunKind.PHOTO,
+                context.getString(
+                    if (cancel) R.string.sync_log_cancelled else R.string.sync_log_stopped,
+                    SyncText.cancelReason(context, reason),
+                ),
+                SyncLogStore.LEVEL_WARN,
+            )
+            PhotoSyncNotifications.cancel(context, profileId)
+            PhotoSyncNotifications.finished(
+                context,
+                SyncNotificationState(
+                    phase = phase,
+                    total = waitingBatch.total,
+                    processed = waitingBatch.processed,
+                    failed = waitingBatch.failed,
+                    bytesTotal = waitingBatch.bytesTotal,
+                    bytesDone = waitingBatch.bytesDone,
+                    serverName = dao.config(profileId)?.serverName.orEmpty(),
+                    summary = context.getString(
+                        if (cancel) R.string.sync_phase_cancelled else R.string.sync_phase_stopped,
+                    ),
+                ),
+                profileId,
+            )
+        }
     }
 
     suspend fun syncNow(profileId: String, fullScan: Boolean = false) {
@@ -277,6 +314,8 @@ object PhotoSyncScheduler {
         config: PhotoSyncConfigEntity,
         fullScan: Boolean = false,
     ) {
+        // A manual start supersedes any batch continuation waiting in the queue.
+        WorkManager.getInstance(context).cancelUniqueWork(batchName(config.profileId))
         val request = OneTimeWorkRequestBuilder<PhotoSyncWorker>()
             .setConstraints(constraints(config))
             .setInputData(
@@ -326,15 +365,31 @@ object PhotoSyncScheduler {
     }
 
     /** Continues a run that stopped at the 100-file/5-minute checkpoint. */
-    fun enqueueBatchContinuation(context: Context, config: PhotoSyncConfigEntity) {
+    fun enqueueBatchContinuation(
+        context: Context,
+        config: PhotoSyncConfigEntity,
+        runId: String,
+        cursor: String,
+        hadSkipped: Boolean,
+    ) {
         if (!config.enabled) return
         val request = OneTimeWorkRequestBuilder<PhotoSyncWorker>()
             .setConstraints(constraints(config))
-            .setInputData(workDataOf("profileId" to config.profileId, "trigger" to "batch"))
+            .setInputData(
+                workDataOf(
+                    "profileId" to config.profileId,
+                    "trigger" to "batch",
+                    "runId" to runId,
+                    "cursor" to cursor,
+                    "hadSkipped" to hadSkipped,
+                ),
+            )
             .build()
         WorkManager.getInstance(context).enqueueUniqueWork(
             batchName(config.profileId),
-            ExistingWorkPolicy.KEEP,
+            // The current batch is still RUNNING when it schedules its successor;
+            // APPEND_OR_REPLACE chains the next batch after it instead of dropping it.
+            ExistingWorkPolicy.APPEND_OR_REPLACE,
             request,
         )
     }

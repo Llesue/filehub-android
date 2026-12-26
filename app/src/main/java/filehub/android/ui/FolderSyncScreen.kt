@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -16,21 +17,29 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,12 +58,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import filehub.android.data.sync.MediaStreams
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import filehub.android.R
 import filehub.android.data.SessionState
+import filehub.android.data.sync.LocalFolderAccess
 import filehub.android.data.sync.SyncRunKind
+import java.io.File
 
 @Composable
 fun FolderSyncScreen(
@@ -71,6 +86,9 @@ fun FolderSyncScreen(
     val run by viewModel.run.collectAsStateWithLifecycle()
     val logs by viewModel.logs.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val accessDeniedText = stringResource(R.string.folder_sync_file_access_denied)
+    val settingsFailedText = stringResource(R.string.folder_sync_file_access_settings_failed)
+    val localStorageName = stringResource(R.string.local_storage_root)
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val active = session.active
@@ -79,13 +97,15 @@ fun FolderSyncScreen(
     var remotePath by rememberSaveable { mutableStateOf("") }
     var localTreeUri by rememberSaveable { mutableStateOf("") }
     var localName by rememberSaveable { mutableStateOf("") }
+    var taskName by rememberSaveable { mutableStateOf("") }
+    var localAccess by rememberSaveable { mutableStateOf(LocalFolderAccess.SAF) }
     var mode by rememberSaveable { mutableStateOf("upload") }
     var deleteSync by rememberSaveable { mutableStateOf(false) }
     var wifiOnly by rememberSaveable { mutableStateOf(true) }
     var chargingOnly by rememberSaveable { mutableStateOf(false) }
     var schedule by rememberSaveable { mutableStateOf("daily") }
     var initialized by rememberSaveable { mutableStateOf(false) }
-    var masterEnabled by rememberSaveable { mutableStateOf(false) }
+    var masterEnabled by rememberSaveable { mutableStateOf(true) }
     var rootPicker by remember { mutableStateOf(false) }
     var modeMenu by remember { mutableStateOf(false) }
     var scheduleMenu by remember { mutableStateOf(false) }
@@ -94,7 +114,20 @@ fun FolderSyncScreen(
     var showLogs by remember { mutableStateOf(false) }
     var remoteHint by remember { mutableStateOf(false) }
     var confirmFullSync by remember { mutableStateOf(false) }
+    var showAccessChoice by remember { mutableStateOf(false) }
+    var showLocalFolderInfo by remember { mutableStateOf(false) }
+    var fileAccessUnavailable by remember { mutableStateOf(false) }
+    var localFolderPickerOpen by remember { mutableStateOf(false) }
+    var localPermissionError by remember { mutableStateOf<String?>(null) }
     var permissionVersion by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permissionVersion++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { permissionVersion++ }
@@ -115,6 +148,10 @@ fun FolderSyncScreen(
             ) == PackageManager.PERMISSION_GRANTED
     }
 
+    val hasFileAccess = remember(permissionVersion, context) {
+        LocalFolderAccess.hasFileAccess(context)
+    }
+
     val folderPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree(),
     ) { uri ->
@@ -126,7 +163,76 @@ fun FolderSyncScreen(
                 )
             }
             localTreeUri = uri.toString()
+            localAccess = LocalFolderAccess.SAF
             localName = DocumentFile.fromTreeUri(context, uri)?.name ?: uri.lastPathSegment.orEmpty()
+            if (taskName.isBlank()) taskName = localName
+            localPermissionError = null
+        }
+    }
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        permissionVersion++
+        if (LocalFolderAccess.hasFileAccess(context)) {
+            localPermissionError = null
+            localFolderPickerOpen = true
+        } else {
+            localPermissionError = accessDeniedText
+        }
+    }
+    val fileAccessSettingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        permissionVersion++
+        if (LocalFolderAccess.hasFileAccess(context)) {
+            localPermissionError = null
+            localFolderPickerOpen = true
+        } else {
+            localPermissionError = accessDeniedText
+        }
+    }
+
+    fun requestFileAccess() {
+        localPermissionError = null
+        when {
+            !LocalFolderAccess.canUseFileAccess() -> fileAccessUnavailable = true
+            LocalFolderAccess.hasFileAccess(context) -> localFolderPickerOpen = true
+            LocalFolderAccess.needsRuntimeStoragePermission() -> {
+                legacyStoragePermissionLauncher.launch(
+                    arrayOf(
+                        Manifest.permission.READ_EXTERNAL_STORAGE,
+                        Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                    ),
+                )
+            }
+            else -> {
+                val appSettings = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    "package:${context.packageName}".toUri(),
+                )
+                val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                val launched = runCatching {
+                    fileAccessSettingsLauncher.launch(appSettings)
+                }.isSuccess || runCatching {
+                    fileAccessSettingsLauncher.launch(fallback)
+                }.isSuccess
+                if (!launched) {
+                    localPermissionError = settingsFailedText
+                }
+            }
+        }
+    }
+
+    fun openLocalFolderChooser() {
+        localPermissionError = null
+        when {
+            !LocalFolderAccess.canUseFileAccess() -> folderPicker.launch(null)
+            hasFileAccess -> {
+                localPermissionError = null
+                localFolderPickerOpen = true
+            }
+            LocalFolderAccess.hasSystemTreePicker(context) -> showAccessChoice = true
+            else -> requestFileAccess()
         }
     }
 
@@ -136,7 +242,9 @@ fun FolderSyncScreen(
             rootId = existing.rootId
             remotePath = existing.remotePath
             localTreeUri = existing.localTreeUri
+            localAccess = LocalFolderAccess.normalize(existing.localAccess)
             localName = existing.localName
+            taskName = existing.name
             mode = existing.mode
             deleteSync = existing.deleteSync
             wifiOnly = existing.wifiOnly
@@ -145,6 +253,11 @@ fun FolderSyncScreen(
             masterEnabled = existing.enabled
             initialized = true
         }
+    }
+
+    LaunchedEffect(config?.name) {
+        val savedName = config?.name
+        if (taskName.isBlank() && !savedName.isNullOrBlank()) taskName = savedName
     }
 
     LaunchedEffect(config?.enabled) {
@@ -171,10 +284,13 @@ fun FolderSyncScreen(
         cfg.rootId != root?.id ||
             cfg.remotePath != remotePath.trim('/') ||
             cfg.localTreeUri != localTreeUri ||
+            LocalFolderAccess.normalize(cfg.localAccess) != localAccess ||
             cfg.mode != mode
     } == true
+    val effectiveTaskName = taskName.trim().ifBlank { localName.trim() }
     val dirty = config?.let { cfg ->
         targetChanged ||
+            cfg.name != effectiveTaskName ||
             cfg.localName != localName ||
             cfg.deleteSync != deleteSync ||
             cfg.wifiOnly != wifiOnly ||
@@ -194,6 +310,8 @@ fun FolderSyncScreen(
             remotePath = remotePath,
             localTreeUri = localTreeUri,
             localName = localName,
+            taskName = effectiveTaskName,
+            localAccess = localAccess,
             mode = mode,
             deleteSync = deleteSync,
             wifiOnly = wifiOnly,
@@ -204,7 +322,7 @@ fun FolderSyncScreen(
     }
 
     DetailScaffold(
-        title = stringResource(R.string.folder_sync_screen),
+        title = effectiveTaskName.ifBlank { stringResource(R.string.folder_sync_screen) },
         onBack = onBack,
         compact = true,
         actions = {
@@ -404,17 +522,96 @@ fun FolderSyncScreen(
                             modifier = Modifier.alpha(if (masterEnabled) 1f else 0.45f),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            Text(
-                                text = stringResource(R.string.folder_sync_local),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            OutlinedTextField(
+                                value = taskName,
+                                onValueChange = { taskName = it },
+                                label = { Text(stringResource(R.string.folder_sync_task_name)) },
+                                singleLine = true,
+                                enabled = formEnabled,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp),
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.folder_sync_local),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { showLocalFolderInfo = true },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Info,
+                                        contentDescription = stringResource(
+                                            R.string.folder_sync_local_info_cd,
+                                        ),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
                             OutlinedButton(
-                                onClick = { folderPicker.launch(null) },
+                                onClick = { openLocalFolderChooser() },
                                 enabled = formEnabled,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(localName.ifBlank { stringResource(R.string.folder_sync_choose) })
+                            }
+                            val localModeText = when {
+                                localAccess != LocalFolderAccess.FILE && localTreeUri.isBlank() -> null
+                                localAccess != LocalFolderAccess.FILE && hasFileAccess ->
+                                    R.string.folder_sync_local_mode_legacy
+                                localAccess != LocalFolderAccess.FILE ->
+                                    R.string.folder_sync_local_mode_saf
+                                hasFileAccess -> R.string.folder_sync_local_mode_file
+                                else -> R.string.folder_sync_local_mode_file_missing
+                            }
+                            localModeText?.let { textRes ->
+                                Text(
+                                    text = stringResource(textRes),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            localPermissionError?.let { message ->
+                                Text(
+                                    text = message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                )
+                            }
+                            if (localAccess == LocalFolderAccess.FILE && !hasFileAccess) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(12.dp),
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp)) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.folder_sync_file_access_revoked,
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Button(
+                                            onClick = { requestFileAccess() },
+                                            enabled = formEnabled,
+                                        ) {
+                                            Text(
+                                                stringResource(
+                                                    R.string.folder_sync_file_access_grant,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
                             Row(
@@ -634,6 +831,78 @@ fun FolderSyncScreen(
             },
         )
     }
+    if (showAccessChoice) {
+        AlertDialog(
+            onDismissRequest = { showAccessChoice = false },
+            title = { Text(stringResource(R.string.folder_sync_file_access_title)) },
+            text = { Text(stringResource(R.string.folder_sync_file_access_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showAccessChoice = false
+                        requestFileAccess()
+                    },
+                ) {
+                    Text(stringResource(R.string.folder_sync_file_access_continue))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showAccessChoice = false
+                        folderPicker.launch(null)
+                    },
+                ) {
+                    Text(stringResource(R.string.folder_sync_choose_saf))
+                }
+            },
+        )
+    }
+    if (showLocalFolderInfo) {
+        AlertDialog(
+            onDismissRequest = { showLocalFolderInfo = false },
+            title = { Text(stringResource(R.string.folder_sync_local_info_title)) },
+            text = { Text(stringResource(R.string.folder_sync_local_info_body)) },
+            confirmButton = {
+                TextButton(onClick = { showLocalFolderInfo = false }) {
+                    Text(stringResource(R.string.file_close))
+                }
+            },
+        )
+    }
+    if (fileAccessUnavailable) {
+        AlertDialog(
+            onDismissRequest = { fileAccessUnavailable = false },
+            title = {
+                Text(stringResource(R.string.folder_sync_file_access_unavailable_title))
+            },
+            text = {
+                Text(stringResource(R.string.folder_sync_file_access_unavailable_body))
+            },
+            confirmButton = {
+                TextButton(onClick = { fileAccessUnavailable = false }) {
+                    Text(stringResource(R.string.file_close))
+                }
+            },
+        )
+    }
+    if (localFolderPickerOpen) {
+        LocalFolderPickerDialog(
+            initialPath = if (localAccess == LocalFolderAccess.FILE) localTreeUri else "",
+            onDismiss = { localFolderPickerOpen = false },
+            onPick = { selected ->
+                val root = runCatching { LocalFolderAccess.storageRoot().canonicalFile }.getOrNull()
+                localTreeUri = selected.absolutePath
+                localAccess = LocalFolderAccess.FILE
+                val isRoot = root != null &&
+                    runCatching { selected.canonicalFile == root }.getOrDefault(false)
+                localName = if (isRoot) localStorageName else selected.name
+                if (taskName.isBlank()) taskName = localName
+                localPermissionError = null
+                localFolderPickerOpen = false
+            },
+        )
+    }
     if (confirmTargetChange) {
         AlertDialog(
             onDismissRequest = { confirmTargetChange = false },
@@ -718,17 +987,157 @@ private fun FolderAppSwitch(
 }
 
 @Composable
-private fun modeLabel(value: String): String = when (value) {
+internal fun modeLabel(value: String): String = when (value) {
     "download" -> stringResource(R.string.folder_sync_mode_download)
     "two_way" -> stringResource(R.string.folder_sync_mode_two_way)
     else -> stringResource(R.string.folder_sync_mode_upload)
 }
 
 @Composable
-private fun folderScheduleLabel(value: String): String = when (value) {
+internal fun folderScheduleLabel(value: String): String = when (value) {
     "manual" -> stringResource(R.string.photo_sync_schedule_manual)
     "15m" -> stringResource(R.string.photo_sync_schedule_15m)
     "hourly" -> stringResource(R.string.photo_sync_schedule_hourly)
     "weekly" -> stringResource(R.string.photo_sync_schedule_weekly)
     else -> stringResource(R.string.photo_sync_schedule_daily)
+}
+
+
+@Composable
+private fun LocalFolderPickerDialog(
+    initialPath: String,
+    onDismiss: () -> Unit,
+    onPick: (File) -> Unit,
+) {
+    val context = LocalContext.current
+    val root = remember { runCatching { LocalFolderAccess.storageRoot().canonicalFile }.getOrNull() }
+    var currentPath by remember(initialPath) {
+        val initial = initialPath.takeIf { it.isNotBlank() }?.let { path ->
+            root?.let { LocalFolderAccess.resolveWithinRoot(path, it) }
+                ?.takeIf { it.isDirectory }
+                ?.absolutePath
+        }
+        mutableStateOf(initial ?: root?.absolutePath.orEmpty())
+    }
+    val current = remember(currentPath) { currentPath.takeIf { it.isNotBlank() }?.let(::File) }
+    val isRoot = current != null && root != null &&
+        runCatching { current.canonicalFile == root }.getOrDefault(false)
+    val children = remember(currentPath) {
+        runCatching {
+            current?.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith(".") && it.canRead() }
+                ?.sortedBy { it.name.lowercase() }
+                .orEmpty()
+        }.getOrNull()
+    }
+    val relativePath = if (current != null && root != null) {
+        runCatching { current.relativeTo(root).path }.getOrDefault("")
+    } else {
+        ""
+    }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .padding(24.dp)
+                .fillMaxWidth()
+                .heightIn(max = 620.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 3.dp,
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = stringResource(R.string.local_folder_picker_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = when {
+                        current == null -> stringResource(R.string.local_folder_picker_unreadable)
+                        isRoot -> stringResource(R.string.local_storage_root)
+                        relativePath.isEmpty() -> "/"
+                        else -> "/$relativePath"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                )
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = {
+                        current?.parentFile?.let { parent ->
+                            root?.let { safeRoot ->
+                                LocalFolderAccess.resolveWithinRoot(parent.absolutePath, safeRoot)
+                                    ?.let { currentPath = it.absolutePath }
+                            }
+                        }
+                    },
+                    enabled = current != null && !isRoot,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.local_folder_picker_up))
+                }
+                if (children == null) {
+                    Text(
+                        text = stringResource(R.string.local_folder_picker_unreadable),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else if (children.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.local_folder_picker_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
+                        items(children, key = { it.absolutePath }) { child ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable { currentPath = child.absolutePath }
+                                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = child.name,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { current?.let(onPick) },
+                        enabled = current != null && children != null,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(stringResource(R.string.local_folder_picker_select))
+                    }
+                }
+            }
+        }
+    }
 }

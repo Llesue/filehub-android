@@ -5,9 +5,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -95,11 +98,18 @@ internal fun RootPickerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+        val maxListHeight = (maxHeight - 140.dp).coerceAtLeast(96.dp).coerceAtMost(420.dp)
         Surface(
             modifier = Modifier
-                .padding(horizontal = 24.dp)
                 .widthIn(max = 560.dp)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .heightIn(max = maxHeight - 8.dp),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surface,
             shadowElevation = 8.dp,
@@ -129,7 +139,7 @@ internal fun RootPickerDialog(
                 } else {
                     val rows = visible.size
                     val listHeight = (rows * 56 + (rows - 1).coerceAtLeast(0) * 4).dp
-                        .coerceAtMost(420.dp)
+                        .coerceAtMost(maxListHeight)
                     Column(
                         modifier = Modifier
                             .height(listHeight)
@@ -146,6 +156,7 @@ internal fun RootPickerDialog(
                     }
                 }
             }
+        }
         }
     }
 }

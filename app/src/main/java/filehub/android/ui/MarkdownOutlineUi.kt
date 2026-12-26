@@ -104,7 +104,9 @@ internal fun MarkdownOutlinePane(
     val listState = rememberLazyListState()
     val active = if (outline.isEmpty()) 0 else state.activeIndex.coerceIn(0, outline.lastIndex)
     LaunchedEffect(active, outline.size) {
-        if (outline.isNotEmpty()) {
+        if (outline.isNotEmpty() &&
+            listState.layoutInfo.visibleItemsInfo.none { it.index == active }
+        ) {
             listState.animateScrollToItem(active)
         }
     }
@@ -127,7 +129,7 @@ internal fun MarkdownOutlinePane(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(
                             if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,

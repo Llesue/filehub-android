@@ -56,6 +56,7 @@ import filehub.android.data.sync.SyncPhase
 import filehub.android.data.sync.SyncRunEntity
 import filehub.android.data.sync.SyncRunKind
 import filehub.android.data.sync.ScheduleStatus
+import filehub.android.data.sync.syncProgressFraction
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -271,20 +272,17 @@ internal fun SyncRunStatusCard(
                 }
             }
 
-            if (!compact) {
-                SyncPhaseStepper(kind = kind, phase = phase)
-            }
+            SyncPhaseStepper(kind = kind, phase = phase)
 
+            val progress = run?.let {
+                syncProgressFraction(phase, it.bytesDone, it.bytesTotal, it.processed, it.total)
+            }
             when {
                 phase == SyncPhase.PREPARING || phase == SyncPhase.SCANNING ||
                     phase == SyncPhase.QUEUED || phase == SyncPhase.WAITING ->
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                run != null && run.bytesTotal > 0 -> LinearProgressIndicator(
-                    progress = { (run.bytesDone.toFloat() / run.bytesTotal).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                run != null && run.total > 0 -> LinearProgressIndicator(
-                    progress = { (run.processed.toFloat() / run.total).coerceIn(0f, 1f) },
+                progress != null -> LinearProgressIndicator(
+                    progress = { progress },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -296,10 +294,18 @@ internal fun SyncRunStatusCard(
                 phase != SyncPhase.WAITING
             ) {
                 if (run.bytesTotal > 0) {
+                    val doneBytes = if (phase == SyncPhase.COMPLETED ||
+                        phase == SyncPhase.PARTIAL ||
+                        phase == SyncPhase.CONFLICTS_PENDING
+                    ) {
+                        maxOf(run.bytesDone, run.bytesTotal)
+                    } else {
+                        run.bytesDone
+                    }
                     Text(
                         text = stringResource(
                             R.string.sync_progress_bytes,
-                            Formatter.formatShortFileSize(LocalContext.current, run.bytesDone),
+                            Formatter.formatShortFileSize(LocalContext.current, doneBytes),
                             Formatter.formatShortFileSize(LocalContext.current, run.bytesTotal),
                         ),
                         style = MaterialTheme.typography.labelSmall,
@@ -383,7 +389,8 @@ private fun SyncPhaseStepper(kind: SyncRunKind, phase: SyncPhase) {
         SyncPhase.DISABLED, SyncPhase.IDLE -> -1
         SyncPhase.PREPARING, SyncPhase.QUEUED, SyncPhase.WAITING -> 0
         SyncPhase.SCANNING -> if (kind == SyncRunKind.PHOTO) 1 else 0
-        SyncPhase.SYNCING, SyncPhase.STOPPING, SyncPhase.CANCELLING -> 2
+        SyncPhase.SYNCING, SyncPhase.CONTINUING, SyncPhase.STOPPING,
+        SyncPhase.CANCELLING -> 2
         else -> 3
     }
     val activeColor = if (phase == SyncPhase.FAILED) {
@@ -622,6 +629,11 @@ internal fun phaseTitle(phase: SyncPhase, run: SyncRunEntity?): String = when (p
         run?.processed ?: 0,
         run?.total ?: 0,
     )
+    SyncPhase.CONTINUING -> stringResource(
+        R.string.sync_phase_continuing,
+        run?.processed ?: 0,
+        run?.total ?: 0,
+    )
     SyncPhase.STOPPING -> stringResource(R.string.sync_phase_stopping)
     SyncPhase.CANCELLING -> stringResource(R.string.sync_phase_cancelling)
     SyncPhase.STOPPED -> stringResource(R.string.sync_phase_stopped)
@@ -637,6 +649,7 @@ internal fun phaseTitle(phase: SyncPhase, run: SyncRunEntity?): String = when (p
 internal fun blockReasonLabel(reason: SyncBlockReason): String = when (reason) {
     SyncBlockReason.NOT_LOGGED_IN -> stringResource(R.string.sync_block_not_logged_in)
     SyncBlockReason.NO_PERMISSION -> stringResource(R.string.sync_block_no_permission)
+    SyncBlockReason.LOCAL_PERMISSION -> stringResource(R.string.sync_block_local_permission)
     SyncBlockReason.NO_LOCAL_FOLDER -> stringResource(R.string.sync_block_no_local_folder)
     SyncBlockReason.NO_TARGET -> stringResource(R.string.sync_block_no_target)
     SyncBlockReason.TARGET_MISSING -> stringResource(R.string.sync_block_target_missing)

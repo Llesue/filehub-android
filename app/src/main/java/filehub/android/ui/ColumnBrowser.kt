@@ -1,5 +1,7 @@
 package filehub.android.ui
 
+import filehub.android.data.playback.AudioPlayerController
+import filehub.android.data.local.LocalEntry
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,6 +47,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -96,6 +100,9 @@ data class ColumnSnapshot(
     val sort: FileSort = FileSort.Modified,
     val order: SortOrder = SortOrder.Desc,
     val view: BrowserViewMode = BrowserViewMode.List,
+    val readOnly: Boolean = false,
+    val readOnlyReason: String? = null,
+    val scroll: ScrollRestore? = null,
 )
 
 class ColumnNavViewModel : ViewModel() {
@@ -152,6 +159,8 @@ fun ColumnBrowserScreen(
     filesViewModel: FilesViewModel,
     shell: ShellMode,
     onRetryRoots: () -> Unit,
+    onAddServer: () -> Unit = {},
+    onReauth: (String) -> Unit = {},
     onSearch: (Long?) -> Unit,
     onPauseAudio: () -> Unit,
     onResumeAudio: () -> Unit,
@@ -163,12 +172,31 @@ fun ColumnBrowserScreen(
     serverVersion: filehub.android.data.api.VersionDto?,
     clientUpdate: ClientUpdateUiState?,
     imageLoader: ImageLoader?,
+    localDirectoryEnabled: Boolean = false,
+    onOpenLocalDirectory: (() -> Unit)? = null,
+    localFilesViewModel: LocalFilesViewModel,
+    localRootActive: Boolean = false,
+    onLocalRootActiveChange: (Boolean) -> Unit = {},
+    audioController: AudioPlayerController,
 ) {
     val files by filesViewModel.state.collectAsStateWithLifecycle()
+    val localState by localFilesViewModel.state.collectAsStateWithLifecycle()
+    val localPath = localState.pathLabel.trim('/')
+    val localParentPath = localPath.substringBeforeLast('/', "")
+    val localCurrentFolder = localPath.substringAfterLast('/')
+    var localParentFolders by remember { mutableStateOf<List<LocalEntry>>(emptyList()) }
     val columnNav: ColumnNavViewModel = viewModel()
     val columns by columnNav.columns.collectAsStateWithLifecycle()
     val right = if (columns.size >= 2) columns.last() else null
     val left = if (columns.size >= 2) columns[columns.size - 2] else columns.firstOrNull()
+
+    LaunchedEffect(localRootActive, localPath) {
+        if (localRootActive && localPath.isNotEmpty()) {
+            localParentFolders = localFilesViewModel.listFolders(localParentPath)
+        } else {
+            localParentFolders = emptyList()
+        }
+    }
 
     LaunchedEffect(session.active?.id) {
         val activeId = session.active?.id
@@ -233,20 +261,21 @@ fun ColumnBrowserScreen(
         }
         val rootsColumn = current.firstOrNull { it.level is ColumnLevel.Roots }
             ?: ColumnSnapshot(level = ColumnLevel.Roots(profile.id), serverId = profile.id)
-        val title = if (files.path.isEmpty()) root.alias else files.path.substringAfterLast('/')
-        columnNav.set(
-            listOf(
-                rootsColumn,
-                ColumnSnapshot(
-                    level = ColumnLevel.Entries(root, files.path),
-                    serverId = profile.id,
-                    title = title,
-                    sort = files.sort,
-                    order = files.order,
-                    view = files.view,
-                ),
-            ),
-        )
+        val chain = columnPathChain(files.path)
+        val chainEntries = chain.mapIndexed { index, path ->
+            val isCurrent = index == chain.lastIndex && path == files.path
+            ColumnSnapshot(
+                level = ColumnLevel.Entries(root, path),
+                serverId = profile.id,
+                title = columnFolderTitle(root, path),
+                sort = files.sort,
+                order = files.order,
+                view = files.view,
+                readOnly = if (isCurrent) files.readOnly else root.readOnly,
+                readOnlyReason = if (isCurrent) files.readOnlyReason else null,
+            )
+        }
+        columnNav.set(listOf(rootsColumn) + chainEntries)
     }
 
     fun openRoot(root: FileRoot) {
@@ -282,6 +311,9 @@ fun ColumnBrowserScreen(
                 sort = current.sort,
                 order = current.order,
                 view = current.view,
+                readOnly = current.readOnly,
+                readOnlyReason = current.readOnlyReason,
+                scroll = filesViewModel.currentScrollRestore(),
             )
         } else {
             parent
@@ -338,6 +370,9 @@ fun ColumnBrowserScreen(
                         sort = target.sort,
                         order = target.order,
                         view = target.view,
+                        readOnly = target.readOnly,
+                        readOnlyReason = target.readOnlyReason,
+                        scroll = target.scroll,
                     )
                 } else {
                     filesViewModel.open(profile, level.root, level.path)
@@ -358,7 +393,7 @@ fun ColumnBrowserScreen(
     }
     val textProfile = files.profile
     val textRoot = files.root
-    if (textEntry != null && textProfile != null && textRoot != null) {
+    if (!localRootActive && textEntry != null && textProfile != null && textRoot != null) {
         val path = columnFolderPath(files.path, textEntry.name)
         val text = files.textPreview
         if (text != null) {
@@ -371,7 +406,7 @@ fun ColumnBrowserScreen(
                 session = files.previewSession,
                 onClose = filesViewModel::closePreview,
                 onSaved = filesViewModel::refresh,
-                allowEditing = textEntry.writable && !files.readOnly && hasHardwareKeyboard(),
+                allowEditing = textEntry.writable && !files.readOnly,
                 markdownImages = filesViewModel.markdownImageContext(textEntry, path),
                 onOpenLink = filesViewModel::openMarkdownTarget,
                 allowTaskToggle = textEntry.writable && !files.readOnly,
@@ -389,19 +424,17 @@ fun ColumnBrowserScreen(
     }
 
     BackHandler(
-        enabled = textEntry == null &&
-            columns.size > 1 &&
-            right?.level !is ColumnLevel.Entries,
+        enabled = !localRootActive && textEntry == null && columns.size > 1,
     ) {
         goBack()
     }
 
-    val selectionLocked = files.selectionMode
+    val selectionLocked = if (localRootActive) localState.selected.isNotEmpty() else files.selectionMode
     val leftListState = rememberLazyListState()
     var offlineExpanded by remember { mutableStateOf(false) }
     val offlineHint = stringResource(R.string.browse_root_offline_toast)
     val rootsHint = stringResource(
-        if (session.loading) R.string.server_loading else R.string.column_no_roots,
+        if (session.loading || session.rootsLoading) R.string.server_loading else R.string.column_no_roots,
     )
     val context = LocalContext.current
     val onlineRoots = session.roots.filter { it.online != false }
@@ -430,13 +463,195 @@ fun ColumnBrowserScreen(
                         imageLoader = imageLoader,
                         onOpenServers = { onOpenServerPicker?.invoke() },
                         onOpenMy = onOpenMy,
+                        onSearch = if (session.active != null) {
+                            { onSearch(null) }
+                        } else {
+                            null
+                        },
                     )
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f),
                     )
                 }
-                when (val level = left?.level) {
+                if (session.rootsLoading) {
+                    item(key = "roots-loading") {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+                if (session.needsLogin) {
+                    item(key = "roots-login") {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(
+                                text = stringResource(R.string.servers_needs_login),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                            TextButton(onClick = {
+                                val id = session.active?.id
+                                if (id != null) onReauth(id) else onAddServer()
+                            }) {
+                                Text(stringResource(R.string.servers_reauth_title))
+                            }
+                        }
+                    }
+                }
+                session.error?.let { message ->
+                    item(key = "roots-error") {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                            )
+                            TextButton(onClick = onRetryRoots) {
+                                Text(stringResource(R.string.browse_retry))
+                            }
+                        }
+                    }
+                }
+                if (session.active == null && !session.loading) {
+                    item(key = "roots-add-server") {
+                        TextButton(
+                            onClick = onAddServer,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        ) {
+                            Text(stringResource(R.string.servers_add))
+                        }
+                    }
+                }
+                if (localRootActive) {
+                    if (localPath.isEmpty()) {
+                        item(key = "local-directory") {
+                            RootColumnRow(
+                                root = FileRoot(
+                                    id = filehub.android.data.local.LOCAL_STORAGE_ROOT_ID,
+                                    alias = stringResource(R.string.local_storage_title),
+                                    readOnly = false,
+                                    kind = "on_device",
+                                    mountId = null,
+                                    online = true,
+                                ),
+                                selected = true,
+                                enabled = !selectionLocked,
+                                dimmed = false,
+                                baseUrl = null,
+                                imageLoader = null,
+                                onClick = {},
+                            )
+                        }
+                        items(onlineRoots, key = { "root-${it.id}" }) { root ->
+                            RootColumnRow(
+                                root = root,
+                                selected = false,
+                                enabled = !selectionLocked,
+                                dimmed = false,
+                                baseUrl = session.active?.baseUrl,
+                                imageLoader = imageLoader,
+                                onClick = {
+                                    localFilesViewModel.clearSelection()
+                                    filesViewModel.clearSelection()
+                                    onLocalRootActiveChange(false)
+                                    openRoot(root)
+                                },
+                            )
+                        }
+                        if (offlineRoots.isNotEmpty()) {
+                            item(key = "offline-header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { offlineExpanded = !offlineExpanded }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Icon(
+                                        if (offlineExpanded) {
+                                            Icons.Filled.KeyboardArrowUp
+                                        } else {
+                                            Icons.Filled.KeyboardArrowDown
+                                        },
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = stringResource(
+                                            R.string.browse_offline_group,
+                                            offlineRoots.size,
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (offlineExpanded) {
+                                items(offlineRoots, key = { "offline-${it.id}" }) { root ->
+                                    RootColumnRow(
+                                        root = root,
+                                        selected = false,
+                                        enabled = !selectionLocked,
+                                        dimmed = true,
+                                        baseUrl = session.active?.baseUrl,
+                                        imageLoader = imageLoader,
+                                        onClick = {
+                                            Toast.makeText(context, offlineHint, Toast.LENGTH_SHORT).show()
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    } else if (localParentFolders.isEmpty()) {
+                        item(key = "empty-local-folders") {
+                            ColumnHint(stringResource(R.string.column_no_folders))
+                        }
+                    } else {
+                        items(localParentFolders, key = { "local-folder-${it.key}" }) { folder ->
+                            ColumnRow(
+                                selected = folder.name == localCurrentFolder,
+                                enabled = !selectionLocked,
+                                onClick = {
+                                    val target = if (localParentPath.isEmpty()) {
+                                        folder.name
+                                    } else {
+                                        "$localParentPath/${folder.name}"
+                                    }
+                                    localFilesViewModel.navigateRelative(target)
+                                },
+                                leading = {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_file_folder),
+                                        contentDescription = null,
+                                        tint = fileIconColor(FileKind.Folder),
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                title = folder.name,
+                                subtitle = null,
+                            )
+                        }
+                    }
+                } else when (val level = left?.level) {
                     is ColumnLevel.Roots -> {
+                        if (localDirectoryEnabled && onOpenLocalDirectory != null) {
+                            item(key = "local-directory") {
+                                RootColumnRow(
+                                    root = FileRoot(
+                                        id = filehub.android.data.local.LOCAL_STORAGE_ROOT_ID,
+                                        alias = stringResource(R.string.local_storage_title),
+                                        readOnly = false,
+                                        kind = "on_device",
+                                        mountId = null,
+                                        online = true,
+                                    ),
+                                    selected = false,
+                                    enabled = !selectionLocked,
+                                    dimmed = false,
+                                    baseUrl = null,
+                                    imageLoader = null,
+                                    onClick = onOpenLocalDirectory,
+                                )
+                            }
+                        }
                         items(onlineRoots, key = { "root-${it.id}" }) { root ->
                             RootColumnRow(
                                 root = root,
@@ -499,7 +714,9 @@ fun ColumnBrowserScreen(
                                 }
                             }
                         }
-                        if (onlineRoots.isEmpty() && offlineRoots.isEmpty()) {
+                        if (onlineRoots.isEmpty() && offlineRoots.isEmpty() &&
+                            !(localDirectoryEnabled && onOpenLocalDirectory != null)
+                        ) {
                             item(key = "empty-roots") {
                                 ColumnHint(rootsHint)
                             }
@@ -531,8 +748,31 @@ fun ColumnBrowserScreen(
                             }
                         }
                     }
-                    null -> item(key = "no-level") {
-                        ColumnHint(rootsHint)
+                    null -> {
+                        if (localDirectoryEnabled && onOpenLocalDirectory != null) {
+                            item(key = "local-directory") {
+                                RootColumnRow(
+                                    root = FileRoot(
+                                        id = filehub.android.data.local.LOCAL_STORAGE_ROOT_ID,
+                                        alias = stringResource(R.string.local_storage_title),
+                                        readOnly = false,
+                                        kind = "on_device",
+                                        mountId = null,
+                                        online = true,
+                                    ),
+                                    selected = false,
+                                    enabled = !selectionLocked,
+                                    dimmed = false,
+                                    baseUrl = null,
+                                    imageLoader = null,
+                                    onClick = onOpenLocalDirectory,
+                                )
+                            }
+                        } else {
+                            item(key = "no-level") {
+                                ColumnHint(rootsHint)
+                            }
+                        }
                     }
                 }
                 item(key = "landscape-share") {
@@ -582,9 +822,22 @@ fun ColumnBrowserScreen(
                 .weight(1f)
                 .fillMaxHeight(),
         ) {
-            when (val level = right?.level) {
-                null -> Unit
-                is ColumnLevel.Roots -> Unit
+            if (localRootActive) {
+                LocalFilesScreen(
+                    viewModel = localFilesViewModel,
+                    session = session,
+                    directoryPicker = directoryPicker,
+                    audioController = audioController,
+                    embedded = true,
+                    columnMode = true,
+                    onPauseAudio = onPauseAudio,
+                    onResumeAudio = onResumeAudio,
+                    onRequestLocalPermission = onOpenLocalDirectory ?: {},
+                    onBack = { onLocalRootActiveChange(false) },
+                )
+            } else when (val level = right?.level) {
+                null -> EmptyRightPane(hasServer = session.active != null)
+                is ColumnLevel.Roots -> EmptyRightPane(hasServer = session.active != null)
                 is ColumnLevel.Entries -> FileBrowserScreen(
                     viewModel = filesViewModel,
                     roots = session.roots,
@@ -597,6 +850,7 @@ fun ColumnBrowserScreen(
                     columnMode = true,
                     onColumnBack = ::goBack,
                     onEnterDirectory = ::openFolder,
+                    onOpenLocalDirectory = onOpenLocalDirectory,
                     onBack = ::goBack,
                 )
             }
@@ -611,6 +865,7 @@ private fun LandscapeServerHeader(
     imageLoader: ImageLoader?,
     onOpenServers: () -> Unit,
     onOpenMy: (() -> Unit)?,
+    onSearch: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     Row(
@@ -644,6 +899,15 @@ private fun LandscapeServerHeader(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp),
         )
+        onSearch?.let { search ->
+            IconButton(onClick = search) {
+                Icon(
+                    Icons.Filled.Search,
+                    contentDescription = stringResource(R.string.search_title),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
         onOpenMy?.let { openMy ->
             Spacer(Modifier.width(10.dp))
             val avatarUrl = profile?.let(::profileAvatarUrl)
@@ -747,6 +1011,9 @@ internal fun RootColumn(
     imageLoader: ImageLoader? = null,
     onSelect: (FileRoot) -> Unit,
     onScrollDirection: ((Int) -> Unit)? = null,
+    localDirectoryEnabled: Boolean = false,
+    localRootSelected: Boolean = false,
+    onOpenLocalDirectory: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val online = roots.filter { it.online != false }
@@ -766,6 +1033,26 @@ internal fun RootColumn(
         ),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
+        if (localDirectoryEnabled && onOpenLocalDirectory != null) {
+            item(key = "local-directory") {
+                RootColumnRow(
+                    root = FileRoot(
+                        id = filehub.android.data.local.LOCAL_STORAGE_ROOT_ID,
+                        alias = stringResource(R.string.local_storage_title),
+                        readOnly = false,
+                        kind = "on_device",
+                        mountId = null,
+                        online = true,
+                    ),
+                    selected = localRootSelected,
+                    enabled = enabled,
+                    dimmed = false,
+                    baseUrl = null,
+                    imageLoader = null,
+                    onClick = onOpenLocalDirectory,
+                )
+            }
+        }
         items(online, key = { it.id }) { root ->
             RootColumnRow(
                 root = root,
@@ -820,7 +1107,9 @@ internal fun RootColumn(
                 }
             }
         }
-        if (online.isEmpty() && offline.isEmpty()) {
+        if (online.isEmpty() && offline.isEmpty() &&
+            !(localDirectoryEnabled && onOpenLocalDirectory != null)
+        ) {
             item(key = "empty") {
                 ColumnHint(stringResource(R.string.column_no_roots))
             }
@@ -838,17 +1127,23 @@ private fun RootColumnRow(
     imageLoader: ImageLoader?,
     onClick: () -> Unit,
 ) {
-    val tag: (@Composable () -> Unit)? = when {
-        root.isRemote && root.online == false -> {
-            { RootTag(stringResource(R.string.browse_root_offline), error = true) }
+    val tag: (@Composable () -> Unit)? = {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (isOnDeviceRoot(root)) {
+                RootTag(stringResource(R.string.local_storage_badge))
+            }
+            if (root.readOnly) {
+                RootTag(stringResource(R.string.browse_root_read_only))
+            }
+            if (root.isRemote) {
+                RootTag(stringResource(R.string.browse_root_remote))
+            }
+            if (root.isRemote && root.online == false) {
+                RootTag(stringResource(R.string.browse_root_offline), error = true)
+            } else if (root.isRemote && root.online == null) {
+                RootTag(stringResource(R.string.browse_root_unknown))
+            }
         }
-        root.isRemote -> {
-            { RootTag(stringResource(R.string.browse_root_remote)) }
-        }
-        root.readOnly -> {
-            { RootTag(stringResource(R.string.browse_root_read_only)) }
-        }
-        else -> null
     }
     ColumnRow(
         selected = selected,

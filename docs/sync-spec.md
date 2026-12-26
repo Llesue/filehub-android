@@ -41,10 +41,12 @@
 
 ## 3. 数据模型（Room）
 
-### SyncPair
+### SyncPair / folder task
+
+目录同步支持同一个 FileHub profile 下创建多个任务；每个任务是独立的 `folder_sync_config` 记录，id 为 UUID，旧版本单任务迁移后 id 为 `legacy-<profileId>`。每个任务的 entries、日志、运行状态、冲突和 WorkManager unique work 都按 taskId 隔离。同一 profile 下的多个目录任务与相册同步通过共享锁串行排队执行。
 
 ```
-id, serverId, rootId, remotePath
+id, profileId, name, createdAt, serverId, rootId, remotePath
 kind: media | tree
 localRef: bucketId | treeUri
 mode: upload | download | two_way
@@ -81,7 +83,7 @@ uploadId?, lastSyncedAt, error?, conflict?
 ### 4.1 本地
 
 - 相册：`MediaStore.Images`/`Video` 按 bucket 查询；字段 `_ID, DISPLAY_NAME, SIZE, DATE_TAKEN, DATE_ADDED, RELATIVE_PATH, MIME_TYPE`。
-- 目录：SAF tree 递归；`DocumentFile` 的 name/size/lastModified；相对路径规范化（统一 `/`，拒绝 `..`）。
+- 目录：默认 SAF tree 递归；`DocumentFile` 的 name/size/lastModified；相对路径规范化（统一 `/`，拒绝 `..`）。用户主动选择整个存储/受限目录时使用直接路径模式（Android 11+ 所有文件访问权限，Android 8/9 传统存储权限；Android 10 若系统支持 legacy 存储且授予读写权限也使用直接路径，否则回退 SAF；部分车机把 SAF tree picker 替换成不支持页面时直接路径模式是唯一可用路径），扫描规则、深度/数量上限和隐藏文件过滤与 SAF 一致，并校验路径规范化后仍在共享存储根目录内。
 - 过滤：隐藏文件（`.` 开头）、`.filehub-sync-trash`、临时文件（`.part`, `~$` 等）。
 - 单次扫描先产出 `LocalSnapshot: Map<relativePath, LocalFile>`；不在此阶段读文件内容。
 
@@ -93,6 +95,8 @@ uploadId?, lastSyncedAt, error?, conflict?
   - 只处理 `is_dir=false` 的文件；目录递归。
 - 产出 `RemoteSnapshot: Map<relativePath, RemoteFile>`。
 - 失败目录记录错误，不阻塞其他目录；该目录本轮跳过。
+- 参与本轮计划/进度的路径按方向过滤：`upload` 只取本地文件 + 基线条目，`download` 只取远端文件 + 基线条目，`two_way` 取三方并集；仅在非源端独有且无基线的文件不进入分母、不算跳过。
+- 进度 `total/bytesTotal` 只统计真实动作（上传/下载/删除/冲突），字节数按动作对应侧大小计算；`IGNORE`/`REMOVE` 只记跳过。完成态强制 100%。
 
 ### 4.3 合并
 
@@ -217,7 +221,7 @@ uploadId?, lastSyncedAt, error?, conflict?
   - 若同名远端文件存在且内容不同，不依赖账号级冲突策略，先走冲突逻辑。
 - 下载：
   - `GET /download` + Range；写临时文件；校验 size；
-  - 写入 SAF 目标目录；SAF 无法设置 mtime，记录实际 mtime 作为 base；
+  - 写入目标目录（SAF 或直接路径）；SAF 无法设置 mtime，记录实际 mtime 作为 base；直接路径模式写回远端 mtime；
   - 文件名冲突按冲突处理，不覆盖。
 - mtime：
   - 相册：`DATE_TAKEN`（无则 `DATE_ADDED`）→ 秒；
@@ -267,6 +271,7 @@ uploadId?, lastSyncedAt, error?, conflict?
 - 批次结束后如有剩余：网络/约束仍满足则 1 分钟后入队下一批；否则等下一次周期/用户手动。
 - 这样避免 WorkManager 普通 worker 的 10 分钟限制、Android 15 `dataSync` 6 小时限制、Android 16 job quota 以及厂商杀进程导致的整批丢失。
 - 首次 5000 张照片同步就是"连续多个批次"；UI 显示剩余数量，不假装一个任务一口气跑完。
+- 目录同步与相册同步的批次续跑都复用同一个 run 并累计已完成数量/字节；检查点记录稳定排序游标，下一批从游标之后继续，不再重复处理已完成的头部路径，也不会因提前推进扫描状态漏掉未处理照片；等待下一批期间状态为 `CONTINUING`（“继续同步 x / y”），不是“同步完成”。
 - 手动触发大批量时，应用可见 → 启动前台任务，拿到完整的用户发起预算；仍然每 5 分钟 checkpoint。
 - Android 16 起，与前台服务并发运行的 Job 也受 job quota 限制；不依赖"FGS 在跑就无限执行"。
 
@@ -289,7 +294,7 @@ uploadId?, lastSyncedAt, error?, conflict?
 - 上传会话过期（默认 24h）：重新创建会话，从头传该文件；不清空其他文件状态。
 - 设备重启：WorkManager 持久任务恢复；App 启动时再检查一次过期 pair。
 - 用户"强行停止"应用：WorkManager 不会运行，直到用户再次打开 App；UI/文档明确说明，不假装能后台自愈。
-- SAF 权限被撤销：暂停 pair，提示重新选择文件夹；不静默跳过。
+- SAF tree 权限被撤销或直接路径模式存储权限被撤销：失败并提示重新授权/重新选择文件夹；不静默跳过。
 
 ### 10.5 厂商后台限制（HyperOS）
 
@@ -332,7 +337,7 @@ uploadId?, lastSyncedAt, error?, conflict?
 | 413 / 507 / 配额 | 暂停整批；提示清理或扩容 |
 | 429 | 指数退避；暂停该 pair 一段时间 |
 | 网络错误 | 重试 3 次；仍失败则本轮结束，保留断点 |
-| SAF 权限丢失 | 暂停，提示重新选择文件夹 |
+| SAF 权限丢失 / 存储访问权限被撤销 | 失败，提示重新授权或重新选择文件夹 |
 | 本地文件被删除 | 按删除逻辑处理 |
 
 - 单文件失败不阻塞整批；错误列表可重试/忽略。
@@ -366,3 +371,11 @@ uploadId?, lastSyncedAt, error?, conflict?
 
 1. FileHub 0.2.1 的 `mtime` 字段位置（`POST /uploads` vs `complete`）与校验范围。
 2. 双向"两个都保留"的 SAF rename 失败回退细节。
+
+## 多目录同步任务（1.1.0）
+
+- 同一 profile 可创建多个目录同步任务，分别保存本地目录、目标、方向、删除同步、网络/充电约束和频率。
+- 任务列表展示每个任务的开关、模式、频率、上次结果、待同步数和删除/立即同步入口。
+- 同一 profile 下启用中的任务不能有重叠的远端 root+path，也不能使用相同/互相包含的本地目录；相册同步与目录任务之间继续做目标重叠检查。
+- 每个任务独立维护三方基线、断点 uploadId、日志、冲突、通知和 WorkManager 调度；删除任务只清理任务数据，不删除手机或服务器上的文件。
+- 同一 profile 的同步任务与相册同步共享互斥锁，依次执行；不同 profile 可并行。

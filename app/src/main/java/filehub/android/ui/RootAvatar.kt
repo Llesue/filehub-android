@@ -22,6 +22,8 @@ import coil3.compose.SubcomposeAsyncImage
 import filehub.android.R
 import filehub.android.core.model.FileRoot
 
+internal fun isOnDeviceRoot(root: FileRoot): Boolean = root.kind == "on_device"
+
 @Composable
 internal fun RootAvatar(
     root: FileRoot,
@@ -29,6 +31,15 @@ internal fun RootAvatar(
     imageLoader: ImageLoader?,
     size: Dp = 36.dp,
 ) {
+    if (isOnDeviceRoot(root)) {
+        Icon(
+            painter = painterResource(R.drawable.ic_storage),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(size),
+        )
+        return
+    }
     if (!root.isRemote) {
         Icon(
             painter = painterResource(R.drawable.ic_server),

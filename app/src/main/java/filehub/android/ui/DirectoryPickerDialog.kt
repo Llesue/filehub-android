@@ -4,9 +4,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -55,6 +57,7 @@ import filehub.android.core.model.FileRoot
 fun DirectoryPickerDialog(
     state: DirectoryPickerState,
     viewModel: DirectoryPickerViewModel,
+    localStorageAction: (() -> Unit)? = null,
     onPick: (rootId: Long, path: String) -> Unit,
 ) {
     var rootMenu by remember { mutableStateOf(false) }
@@ -74,23 +77,32 @@ fun DirectoryPickerDialog(
             usePlatformDefaultWidth = false,
         ),
     ) {
-        Surface(
+        BoxWithConstraints(
             modifier = Modifier
-                .padding(24.dp)
-                .widthIn(max = 560.dp)
-                .fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 3.dp,
+                .fillMaxSize()
+                .padding(12.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            DirectoryPickerContent(
-                state = state,
-                viewModel = viewModel,
-                rootMenu = rootMenu,
-                onRootMenu = { rootMenu = it },
-                onNewFolder = { newFolder = true },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            val dialogMaxHeight = (maxHeight - 8.dp).coerceAtLeast(240.dp)
+            Surface(
+                modifier = Modifier
+                    .widthIn(max = 560.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = dialogMaxHeight),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surface,
+                tonalElevation = 3.dp,
+            ) {
+                DirectoryPickerContent(
+                    state = state,
+                    viewModel = viewModel,
+                    rootMenu = rootMenu,
+                    onRootMenu = { rootMenu = it },
+                    onNewFolder = { newFolder = true },
+                    localStorageAction = localStorageAction,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
     }
 
@@ -144,6 +156,7 @@ private fun DirectoryPickerContent(
     rootMenu: Boolean,
     onRootMenu: (Boolean) -> Unit,
     onNewFolder: () -> Unit,
+    localStorageAction: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val root = state.roots.firstOrNull { it.id == state.rootId }
@@ -184,7 +197,8 @@ private fun DirectoryPickerContent(
             viewModel = viewModel,
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 320.dp),
+                .weight(1f, fill = false)
+                .heightIn(min = 96.dp, max = 320.dp),
         )
 
         Row(
@@ -204,6 +218,18 @@ private fun DirectoryPickerContent(
                     )
                     Spacer(Modifier.size(4.dp))
                     Text(stringResource(R.string.directory_picker_new))
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (localStorageAction != null) {
+                TextButton(
+                    onClick = {
+                        viewModel.close()
+                        localStorageAction()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.local_files_action_authorize))
                 }
             }
         }

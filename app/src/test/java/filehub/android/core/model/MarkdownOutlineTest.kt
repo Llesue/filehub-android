@@ -27,4 +27,18 @@ class MarkdownOutlineTest {
         val outline = extractMarkdownOutline("## [Link](x.md) `code` ==hi== ++in++")
         assertEquals("Link code hi in", outline.single().text)
     }
+
+    @Test
+    fun supportsSetextAndBlockquoteHeadings() {
+        val source = "# A\nQuote\n=====\n\n> ## Quoted\n\nSub\n---\n"
+        val outline = extractMarkdownOutline(source)
+        assertEquals("A", outline[0].text)
+        assertEquals(1, outline[0].level)
+        assertEquals("Quote", outline[1].text)
+        assertEquals(1, outline[1].level)
+        assertEquals("Quoted", outline[2].text)
+        assertEquals(2, outline[2].level)
+        assertEquals("Sub", outline[3].text)
+        assertEquals(2, outline[3].level)
+    }
 }

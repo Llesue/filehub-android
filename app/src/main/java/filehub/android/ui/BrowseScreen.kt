@@ -1,5 +1,9 @@
 package filehub.android.ui
 
+import filehub.android.data.playback.AudioPlayerController
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -13,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -86,6 +91,12 @@ fun BrowseScreen(
     theme: String = "system",
     onToggleTheme: () -> Unit = {},
     imageLoader: coil3.ImageLoader? = null,
+    localDirectoryEnabled: Boolean = false,
+    onOpenLocalDirectory: (() -> Unit)? = null,
+    localFilesViewModel: LocalFilesViewModel,
+    localRootActive: Boolean = false,
+    onLocalRootActiveChange: (Boolean) -> Unit = {},
+    audioController: AudioPlayerController,
 ) {
     val active = state.active
     val files by filesViewModel.state.collectAsStateWithLifecycle()
@@ -118,12 +129,21 @@ fun BrowseScreen(
             onToggleTheme = onToggleTheme,
             imageLoader = imageLoader,
             onSearch = onSearch,
+            onRetry = onRetry,
+            onAddServer = onAddServer,
+            onReauth = onReauth,
             onPauseAudio = onPauseAudio,
             onResumeAudio = onResumeAudio,
             directoryPicker = directoryPicker,
             onOpenMy = { onOpenMy?.invoke() },
             onOpenServerPicker = { onOpenServerPicker?.invoke() },
             onShares = onShares,
+            localDirectoryEnabled = localDirectoryEnabled,
+            onOpenLocalDirectory = onOpenLocalDirectory,
+            localFilesViewModel = localFilesViewModel,
+            localRootActive = localRootActive,
+            onLocalRootActiveChange = onLocalRootActiveChange,
+            audioController = audioController,
         )
         return
     }
@@ -134,6 +154,8 @@ fun BrowseScreen(
             filesViewModel = filesViewModel,
             shell = shell,
             onRetryRoots = onRetry,
+            onAddServer = onAddServer,
+            onReauth = onReauth,
             onSearch = onSearch,
             onPauseAudio = onPauseAudio,
             onResumeAudio = onResumeAudio,
@@ -145,6 +167,12 @@ fun BrowseScreen(
             serverVersion = serverVersion,
             clientUpdate = clientUpdate,
             imageLoader = imageLoader,
+            localDirectoryEnabled = localDirectoryEnabled,
+            onOpenLocalDirectory = onOpenLocalDirectory,
+            localFilesViewModel = localFilesViewModel,
+            localRootActive = localRootActive,
+            onLocalRootActiveChange = onLocalRootActiveChange,
+            audioController = audioController,
         )
         return
     }
@@ -209,6 +237,7 @@ fun BrowseScreen(
             directoryPicker = directoryPicker,
             shell = shell,
             onOpenMy = onOpenMy,
+            onOpenLocalDirectory = onOpenLocalDirectory,
             onBack = {
                 if (files.path.isEmpty()) {
                     filesViewModel.clear()
@@ -304,7 +333,7 @@ fun BrowseScreen(
             ) {
                 CircularProgressIndicator()
             }
-            state.roots.isEmpty() -> CenteredMessage(
+            state.roots.isEmpty() && !localDirectoryEnabled -> CenteredMessage(
                 title = stringResource(R.string.browse_no_roots),
                 action = {
                     Button(onClick = onRetry) {
@@ -312,22 +341,15 @@ fun BrowseScreen(
                     }
                 },
             )
-            else -> BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-            ) {
-                val wide = maxWidth >= 600.dp
-                val columns = rootGridColumns(maxWidth.value)
-                RootGrid(
-                    roots = state.roots,
-                    wide = wide,
-                    columns = columns,
-                    baseUrl = active?.baseUrl,
-                    imageLoader = imageLoader,
-                    onOpen = { item -> filesViewModel.open(profile = active, root = item) },
-                )
-            }
+            else -> RootGrid(
+                roots = state.roots,
+                baseUrl = active?.baseUrl,
+                imageLoader = imageLoader,
+                localDirectoryEnabled = localDirectoryEnabled,
+                onOpenLocalDirectory = onOpenLocalDirectory,
+                onOpen = { item -> filesViewModel.open(profile = active, root = item) },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            )
         }
     }
     }
@@ -336,10 +358,11 @@ fun BrowseScreen(
 @Composable
 internal fun RootGrid(
     roots: List<FileRoot>,
-    wide: Boolean,
-    columns: Int,
+    modifier: Modifier = Modifier,
     baseUrl: String? = null,
     imageLoader: ImageLoader? = null,
+    localDirectoryEnabled: Boolean = false,
+    onOpenLocalDirectory: (() -> Unit)? = null,
     onOpen: (FileRoot) -> Unit,
 ) {
     val context = LocalContext.current
@@ -348,29 +371,25 @@ internal fun RootGrid(
     val groups = rootGroups(roots)
     val online = groups.online
     val offline = groups.offline
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(columns),
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = 16.dp,
-            end = 16.dp,
-            top = 8.dp,
-            bottom = 24.dp,
-        ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp),
     ) {
+        if (localDirectoryEnabled && onOpenLocalDirectory != null) {
+            item(key = "local-directory") {
+                LocalDirectoryRow(onClick = onOpenLocalDirectory)
+            }
+        }
         items(online, key = { "root-${it.id}" }) { item ->
-            RootCard(
+            RootListRow(
                 root = item,
-                borderless = wide,
                 avatarUrl = remoteAvatarUrl(baseUrl, item),
                 imageLoader = imageLoader,
                 onClick = { onOpen(item) },
             )
         }
         if (offline.isNotEmpty()) {
-            item(key = "offline-header", span = { GridItemSpan(maxLineSpan) }) {
+            item(key = "offline-header") {
                 OfflineGroupHeader(
                     count = offline.size,
                     expanded = offlineExpanded,
@@ -379,9 +398,8 @@ internal fun RootGrid(
             }
             if (offlineExpanded) {
                 items(offline, key = { "offline-${it.id}" }) { item ->
-                    RootCard(
+                    RootListRow(
                         root = item,
-                        borderless = wide,
                         dimmed = true,
                         avatarUrl = remoteAvatarUrl(baseUrl, item),
                         imageLoader = imageLoader,
@@ -390,6 +408,99 @@ internal fun RootGrid(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LocalDirectoryRow(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_storage),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(36.dp),
+        )
+        Spacer(Modifier.size(12.dp))
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.local_storage_title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Badge(stringResource(R.string.local_storage_badge))
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun RootListRow(
+    root: FileRoot,
+    onClick: () -> Unit,
+    dimmed: Boolean = false,
+    avatarUrl: String? = null,
+    imageLoader: ImageLoader? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (dimmed) 0.45f else 1f)
+            .heightIn(min = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RootAvatar(root = root, avatarUrl = avatarUrl, imageLoader = imageLoader)
+        Spacer(Modifier.size(12.dp))
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(
+                text = root.alias,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (root.readOnly) Badge(stringResource(R.string.browse_root_read_only))
+            if (root.isRemote) Badge(stringResource(R.string.browse_root_remote))
+            if (root.isRemote) {
+                when (root.online) {
+                    true -> Unit
+                    false -> StatusBadge(
+                        text = stringResource(R.string.browse_root_offline),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    null -> Badge(stringResource(R.string.browse_root_unknown))
+                }
+            }
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

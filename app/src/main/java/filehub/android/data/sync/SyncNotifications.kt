@@ -24,6 +24,7 @@ data class SyncNotificationState(
     val currentItem: String? = null,
     val speedBytesPerSecond: Long = 0,
     val serverName: String = "",
+    val taskName: String = "",
     val modeLabel: String? = null,
     val conflicts: Int = 0,
     val blockReason: SyncBlockReason? = null,
@@ -37,6 +38,7 @@ object SyncNotificationActions {
     const val ACTION_RETRY = "filehub.sync.action.RETRY"
     const val EXTRA_PROFILE = "profileId"
     const val EXTRA_KIND = "kind"
+    const val EXTRA_TASK = "taskId"
 
     fun matches(action: String?): Boolean =
         action == ACTION_STOP || action == ACTION_CANCEL ||
@@ -53,13 +55,14 @@ internal object SyncNotificationBuilder {
         profileId: String,
         state: SyncNotificationState,
         ongoing: Boolean,
+        taskId: String = "",
     ): Notification {
         val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(iconFor(state.phase))
             .setContentTitle(title(context, kind, state))
             .setContentText(text(context, state))
             .setStyle(NotificationCompat.BigTextStyle().bigText(longText(context, state)))
-            .setContentIntent(openIntent(context, kind, dest, profileId))
+            .setContentIntent(openIntent(context, kind, dest, profileId, taskId))
             .setOnlyAlertOnce(true)
             .setOngoing(ongoing)
             .setAutoCancel(!ongoing)
@@ -80,17 +83,17 @@ internal object SyncNotificationBuilder {
 
         if (ongoing) {
             when (state.phase) {
-                SyncPhase.SYNCING, SyncPhase.SCANNING, SyncPhase.PREPARING, SyncPhase.STOPPING,
-                SyncPhase.CANCELLING,
+                SyncPhase.SYNCING, SyncPhase.CONTINUING, SyncPhase.SCANNING,
+                SyncPhase.PREPARING, SyncPhase.STOPPING, SyncPhase.CANCELLING,
                 -> builder.addAction(
                     0,
                     context.getString(R.string.sync_notif_stop),
-                    action(context, SyncNotificationActions.ACTION_STOP, kind, profileId),
+                    action(context, SyncNotificationActions.ACTION_STOP, kind, profileId, taskId),
                 )
                 SyncPhase.QUEUED, SyncPhase.WAITING -> builder.addAction(
                     0,
                     context.getString(R.string.sync_notif_cancel),
-                    action(context, SyncNotificationActions.ACTION_CANCEL, kind, profileId),
+                    action(context, SyncNotificationActions.ACTION_CANCEL, kind, profileId, taskId),
                 )
                 else -> Unit
             }
@@ -105,6 +108,7 @@ internal object SyncNotificationBuilder {
                     kind,
                     NotificationDest.FOLDER_CONFLICTS,
                     profileId,
+                    taskId,
                 ),
             )
         }
@@ -113,12 +117,12 @@ internal object SyncNotificationBuilder {
             SyncPhase.STOPPED, SyncPhase.INTERRUPTED, SyncPhase.CANCELLED -> builder.addAction(
                 0,
                 context.getString(R.string.sync_notif_continue),
-                action(context, SyncNotificationActions.ACTION_CONTINUE, kind, profileId),
+                action(context, SyncNotificationActions.ACTION_CONTINUE, kind, profileId, taskId),
             )
             SyncPhase.PARTIAL, SyncPhase.FAILED -> builder.addAction(
                 0,
                 context.getString(R.string.sync_notif_retry),
-                action(context, SyncNotificationActions.ACTION_RETRY, kind, profileId),
+                action(context, SyncNotificationActions.ACTION_RETRY, kind, profileId, taskId),
             )
             else -> Unit
         }
@@ -166,6 +170,11 @@ internal object SyncNotificationBuilder {
                 state.processed,
                 state.total,
             )
+            SyncPhase.CONTINUING -> base + " · " + context.getString(
+                R.string.sync_phase_continuing,
+                state.processed,
+                state.total,
+            )
             SyncPhase.STOPPING -> context.getString(R.string.sync_phase_stopping)
             SyncPhase.CANCELLING -> context.getString(R.string.sync_phase_cancelling)
             SyncPhase.STOPPED -> context.getString(R.string.sync_phase_stopped)
@@ -183,9 +192,10 @@ internal object SyncNotificationBuilder {
         val base = context.getString(
             if (kind == SyncRunKind.PHOTO) R.string.photo_sync_channel else R.string.folder_sync_channel,
         )
+        val label = state.taskName.ifBlank { state.serverName }
         return buildString {
             append(base)
-            if (state.serverName.isNotBlank()) append(" · ").append(state.serverName)
+            if (label.isNotBlank()) append(" · ").append(label)
             state.modeLabel?.takeIf { it.isNotBlank() }?.let { append(" · ").append(it) }
         }
     }
@@ -233,6 +243,7 @@ internal object SyncNotificationBuilder {
     private fun blockLabel(context: Context, reason: SyncBlockReason?): String = when (reason) {
         SyncBlockReason.NOT_LOGGED_IN -> context.getString(R.string.sync_block_not_logged_in)
         SyncBlockReason.NO_PERMISSION -> context.getString(R.string.sync_block_no_permission)
+        SyncBlockReason.LOCAL_PERMISSION -> context.getString(R.string.sync_block_local_permission)
         SyncBlockReason.NO_LOCAL_FOLDER -> context.getString(R.string.sync_block_no_local_folder)
         SyncBlockReason.NO_TARGET -> context.getString(R.string.sync_block_no_target)
         SyncBlockReason.TARGET_MISSING -> context.getString(R.string.sync_block_target_missing)
@@ -262,13 +273,19 @@ internal object SyncNotificationBuilder {
         kind: SyncRunKind,
         dest: String,
         profileId: String,
+        taskId: String,
     ): PendingIntent = PendingIntent.getActivity(
         context,
-        if (kind == SyncRunKind.PHOTO) 5301 else 5401,
+        when {
+            kind == SyncRunKind.PHOTO -> 5301
+            taskId.isNotBlank() -> 5401 + (taskId.hashCode() and 0x0FFFFF)
+            else -> 5401
+        },
         Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(NotificationDest.EXTRA, dest)
             putExtra(NotificationDest.EXTRA_PROFILE, profileId)
+            putExtra(NotificationDest.EXTRA_TASK, taskId)
         },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
@@ -278,13 +295,15 @@ internal object SyncNotificationBuilder {
         action: String,
         kind: SyncRunKind,
         profileId: String,
+        taskId: String,
     ): PendingIntent = PendingIntent.getBroadcast(
         context,
-        (action.hashCode() * 31 + profileId.hashCode()) and 0x0FFFFFFF,
+        (action.hashCode() * 31 + profileId.hashCode() * 17 + taskId.hashCode()) and 0x0FFFFFFF,
         Intent(context, SyncActionReceiver::class.java).apply {
             this.action = action
             putExtra(SyncNotificationActions.EXTRA_PROFILE, profileId)
             putExtra(SyncNotificationActions.EXTRA_KIND, kind.value)
+            putExtra(SyncNotificationActions.EXTRA_TASK, taskId)
         },
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )

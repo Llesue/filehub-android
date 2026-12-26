@@ -44,8 +44,8 @@ FileHub 的自托管 NAS 移动入口：在手机上完成"看、传、管、分
 | 搜索 | 全库 `/search/all`（≥3 字符，2 个中文可用）+ 当前 root `/search`；筛选：类型/大小/时间；搜索历史；结果直接预览/进入，行尾菜单"在文件夹中显示" |
 | 传输 | 分片可恢复上传（多文件、进度、暂停/取消/重试、进程被杀后恢复）；后台通知；单文件下载（Range 断点续传）；多选 ZIP 下载；保存到系统 Downloads（API 29+ MediaStore，26–28 走 SAF）；仅 Wi-Fi 开关 |
 | 相册同步 | 选择相册（可多选/全选）；默认含视频；目标服务器 + root + 目录；仅 Wi-Fi/仅充电；周期同步；去重、断点恢复、保留两者；按相册分目录；单向，不传播删除；上传时携带拍摄时间（依赖 FileHub 0.2.1 `mtime`） |
-| 目录同步 | SAF 选择本地文件夹；方向：手机→服务器 / 服务器→手机 / 双向；目标服务器 + root + 目录；冲突不覆盖、保留双方并列出；删除同步可选（默认关）；周期/立即；断点恢复；改名按"删+增"处理（重命名检测 P1） |
-| 分享 | 我的分享列表（分页）；从文件/目录创建分享；多选文件集合分享（服务端限制：集合内不能含目录）；密码、有效期、只读；复制链接/二维码；修改/撤销/轮换链接；公开分享查看器（免登录、密码解锁、目录浏览、下载、可写分享上传） |
+| 目录同步 | 每个服务器支持多个同步任务（任务名称/独立基线与日志/独立调度）；默认 SAF 选择本地文件夹，需要时按需申请存储权限后选择整个存储/受限目录（Android 11+ 所有文件访问，Android 8/9 传统存储权限，Android 10 支持 legacy 直接存储或 SAF 回退）；方向：手机→服务器 / 服务器→手机 / 双向；目标服务器 + root + 目录；冲突不覆盖、保留双方并列出；删除同步可选（默认关）；周期/立即；断点恢复；改名按"删+增"处理（重命名检测 P1） |
+| 分享 | 系统分享/用其他应用打开上传到 FileHub（暂存后加入上传队列）；我的分享列表（分页）；从文件/目录创建分享；多选文件集合分享（服务端限制：集合内不能含目录）；密码、有效期、只读；复制链接/二维码；修改/撤销/轮换链接；公开分享查看器（免登录、密码解锁、目录浏览、下载、可写分享上传） |
 | 我的/设置 | 账号信息/配额/用量；同步管理；分享管理；传输记录；修改密码；设备 Token 管理；外观；语言；上传冲突策略；关于/诊断日志导出 |
 | 基础质量 | 中英双语；深色模式；tile 卡片行/紧凑列表双视图；手机 + 平板基础适配（Rail，单栏）；TalkBack；空态/错误态/骨架屏；无网提示；429 退避；401 统一重登 |
 
@@ -54,6 +54,8 @@ FileHub 的自托管 NAS 移动入口：在手机上完成"看、传、管、分
 - **P1**：生物识别应用锁（0.1.11）。
 
 > 2026-11-28 决定：除生物识别应用锁外，原 P1/P2 全部取消，不再排期。正文中残留的 P1/P2 标注只是历史设计记录，不代表待办。
+>
+> 2026-12-25 新增 1.1.0 范围：目录同步按需申请存储访问权限（默认 SAF 不变）；系统分享/“用其他应用打开”上传到 FileHub；可选“本地存储”入口（本地文件管理/应用内预览/本地与服务器双向递归复制移动）。详见 `docs/plans/1.1.0.md`。
 
 ### 1.4 明确不做
 
@@ -165,7 +167,7 @@ FileHub 的自托管 NAS 移动入口：在手机上完成"看、传、管、分
 | 并发 | Coroutines + Flow | ViewModel `StateFlow`，传输用 `CoroutineWorker` |
 | 本地存储 | DataStore（偏好/profile）+ Room（传输队列，KSP） | Token 单独走 Keystore AES-GCM；Room entity 不用 `@Parcelize`（AGP 9 内置 Kotlin + KSP 已知冲突） |
 | 后台任务 | WorkManager | 上传/下载/ZIP/同步的持久队列、约束、前台通知；周期性同步最小 15 分钟 |
-| 本地媒体/目录 | MediaStore + SAF（`DocumentFile`） | 相册同步读 MediaStore；目录同步用持久化 tree URI；不申请全盘存储权限 |
+| 本地媒体/目录 | MediaStore + SAF（`DocumentFile`）+ 按需共享存储文件访问 | 相册同步读 MediaStore；目录同步默认用持久化 tree URI，用户主动选择整个存储/受限目录时按需申请 `MANAGE_EXTERNAL_STORAGE`（Android 11+）或 `READ/WRITE_EXTERNAL_STORAGE`（Android 8/9，以及支持 legacy 存储的 Android 10）；不做后台全盘扫描 |
 | 同步调度 | WorkManager + Room + 前台服务 | 相册/目录增量扫描、去重、断点、冲突状态；单次长任务用 `dataSync` |
 | 图片 | Coil 3（`coil-network-okhttp`） | 自定义 OkHttp fetcher，处理 401/`pending` 占位 |
 | 媒体 | Media3 ExoPlayer + `media3-datasource-okhttp` | 带 Bearer 头的 Range 流；音频/视频共用 |
@@ -213,9 +215,9 @@ app/src/main/java/filehub/android/
 - `ServerProfile`：id、baseUrl、显示名、username、userId、tokenId、加密 token、品牌图标版本、lastRootId/lastPath、lastUsedAt。
 - `SettingsStore`：主题、语言、仅 Wi-Fi、缩略图、并发数、自动刷新。
 - `TransferEntity`（Room）：kind、serverId、rootId、path、name、size、bytesDone、uploadId、chunkSize、etag、status、error、localUri、createdAt/updatedAt；用于进程死亡后恢复。
-- `SyncPairEntity`（Room）：serverId、rootId、remotePath、localKind（media/tree）、localRef、mode（upload/download/two_way）、options JSON、schedule、enabled、lastRunAt/lastResult/nextRunAt。
+- `FolderSyncConfigEntity`（Room）：id（taskId）、profileId、name、createdAt、serverId、rootId、remotePath、localAccess/localRef（saf/file）、mode（upload/download/two_way）、options、schedule、enabled、lastRunAt/lastResult/pendingCount 等；每个 profile 可有多条任务，entry/run/log 按 taskId 隔离。
 - `SyncEntryEntity`（Room）：pairId、relativePath、localKey、localUri、remotePath、localSize/localMtime、remoteSize/remoteMtime、**baseLocalSize/baseLocalMtime、baseRemoteSize/baseRemoteMtime**（上次成功同步的基线，双向判断用）、status、lastSyncedAt、error、uploadId、conflictInfo。
-- 相册同步需要 `READ_MEDIA_IMAGES`/`READ_MEDIA_VIDEO`（API 33+）或旧版读权限；用户只给"部分照片"时按实际可读集合同步，并在 UI 明示。目录同步只用 SAF 持久化权限。
+- 相册同步需要 `READ_MEDIA_IMAGES`/`READ_MEDIA_VIDEO`（API 33+）或旧版读权限；用户只给"部分照片"时按实际可读集合同步，并在 UI 明示。目录同步默认只用 SAF 持久化权限；用户主动选择整个存储/受限目录时按需申请共享存储文件访问权限，权限撤销时同步明确失败并提示重新授权。
 - TokenVault：Keystore 生成 AES-256-GCM 密钥，IV 随机前置；解密失败视为凭据损坏，清 token 要求重登；关闭 auto backup / 排除敏感文件。
 - 不使用 `EncryptedSharedPreferences`（已进入维护/弃用路径），自己封装 30 行 Keystore 工具更好控制。
 

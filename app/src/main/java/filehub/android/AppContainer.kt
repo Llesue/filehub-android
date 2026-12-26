@@ -1,6 +1,7 @@
 package filehub.android
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.room.Room
@@ -16,6 +17,8 @@ import filehub.android.data.events.StreamTarget
 import filehub.android.data.local.ProfileStore
 import filehub.android.data.local.SettingsStore
 import filehub.android.data.local.TokenVault
+import filehub.android.data.share.ShareStorage
+import filehub.android.data.transfer.TransferItem
 import filehub.android.data.media.MediaPlayerFactory
 import filehub.android.data.media.PreviewDownloader
 import filehub.android.data.media.ThumbnailLoaderFactory
@@ -66,6 +69,8 @@ class AppContainer(context: Context) {
             SyncDatabase.MIGRATION_12_13,
             SyncDatabase.MIGRATION_13_14,
             SyncDatabase.MIGRATION_14_15,
+            SyncDatabase.MIGRATION_15_16,
+            SyncDatabase.MIGRATION_16_17,
         )
         .fallbackToDestructiveMigration()
         .build()
@@ -104,6 +109,16 @@ class AppContainer(context: Context) {
                     },
                 )
             }
+        }
+        appScope.launch {
+            val referenced = transferStore.all()
+                .filter(TransferItem::ephemeral)
+                .mapNotNull { item ->
+                    val parsed = Uri.parse(item.localUri)
+                    if (parsed.scheme == "file") parsed.path else null
+                }
+                .toSet()
+            ShareStorage.pruneOrphans(appContext, referenced)
         }
         ProcessLifecycleOwner.get().lifecycle.addObserver(eventStreamClient)
     }

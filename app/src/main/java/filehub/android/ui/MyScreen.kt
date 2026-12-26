@@ -1,5 +1,7 @@
 package filehub.android.ui
 
+import android.text.format.Formatter
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -10,31 +12,34 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -49,20 +54,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.core.net.toUri
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
-import android.text.format.Formatter
-import android.widget.Toast
-import androidx.compose.material3.Switch
-import androidx.compose.ui.platform.LocalContext
 import filehub.android.BuildConfig
 import filehub.android.R
 import filehub.android.data.SessionState
@@ -90,6 +94,8 @@ fun MyScreen(
     onLanguageChange: (String) -> Unit,
     showHidden: Boolean = false,
     onShowHiddenChange: (Boolean) -> Unit = {},
+    localDirectoryEnabled: Boolean = false,
+    onLocalDirectoryChange: (Boolean) -> Unit = {},
     appLockEnabled: Boolean? = null,
     onAppLockChange: (Boolean) -> Unit = {},
     onOpenDrawer: (() -> Unit)? = null,
@@ -132,7 +138,19 @@ fun MyScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            onOpenDrawer?.let { open ->
+            onBack?.let { back ->
+                IconButton(
+                    onClick = back,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.common_back),
+                    )
+                }
+            } ?: onOpenDrawer?.let { open ->
                 IconButton(
                     onClick = open,
                     modifier = Modifier
@@ -149,16 +167,17 @@ fun MyScreen(
         return
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val wide = maxWidth >= 900.dp
+    var showServerDetails by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier
                 .widthIn(max = 720.dp)
                 .fillMaxWidth()
-                .align(Alignment.TopCenter)
+                .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (onBack != null) {
@@ -202,66 +221,14 @@ fun MyScreen(
                 }
             }
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            ) {
-                Row(modifier = Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = profile.username.take(1).uppercase(),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        if (avatarUrl != null && imageLoader != null) {
-                            AsyncImage(
-                                model = avatarImageRequest(context, profile, avatarUrl),
-                                imageLoader = imageLoader,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(CircleShape),
-                            )
-                        }
-                    }
-                    Spacer(Modifier.size(14.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = profile.username,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = profile.displayName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = profile.baseUrl,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (showQuota) {
-                        Spacer(Modifier.size(8.dp))
-                        QuotaRing(usage)
-                    }
-                }
-            }
+            AccountSummaryCard(
+                profile = profile,
+                avatarUrl = avatarUrl,
+                imageLoader = imageLoader,
+                usage = usage,
+                showQuota = showQuota,
+                onOpenDetails = { showServerDetails = true },
+            )
 
             if (state.needsLogin) {
                 Surface(
@@ -278,80 +245,30 @@ fun MyScreen(
                 }
             }
 
-            val serverCard: @Composable () -> Unit = {
-                InfoCard(title = stringResource(R.string.my_server)) {
-                    val expiresAt = profile.tokenExpiresAt
-                    InfoRow(
-                        label = stringResource(R.string.my_token_expiry),
-                        value = tokenValidityText(expiresAt),
-                    )
-                    Text(
-                        text = stringResource(R.string.my_token_expiry_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    InfoRow(stringResource(R.string.my_security_note), "")
-                }
-            }
-            val versionCard: @Composable () -> Unit = {
-                VersionCard(
-                    serverVersion = serverVersion,
-                    clientUpdate = clientUpdate,
-                )
-            }
-            val appearanceCard: @Composable () -> Unit = {
-                AppearanceCard(
-                    theme = theme,
-                    onThemeChange = onThemeChange,
-                    language = language,
-                    onLanguageChange = onLanguageChange,
-                    showHidden = showHidden,
-                    onShowHiddenChange = onShowHiddenChange,
-                )
-            }
-            val securityCard: @Composable () -> Unit = {
-                AppLockCard(
-                    enabled = appLockEnabled,
-                    onEnabledChange = onAppLockChange,
-                )
-            }
-            val actions: @Composable () -> Unit = {
-                ActionGrid(
-                    onTransfers = onTransfers,
-                    onPhotoSync = onPhotoSync,
-                    onFolderSync = onFolderSync,
-                    onShares = onShares,
-                )
-            }
+            SectionLabel(stringResource(R.string.my_quick_actions))
+            QuickActions(
+                onTransfers = onTransfers,
+                onPhotoSync = onPhotoSync,
+                onFolderSync = onFolderSync,
+                onShares = onShares,
+            )
 
-            if (wide) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        serverCard()
-                        if (showVersion) versionCard()
-                    }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        appearanceCard()
-                        securityCard()
-                        actions()
-                    }
-                }
-            } else {
-                serverCard()
-                if (showVersion) versionCard()
-                appearanceCard()
-                securityCard()
-                actions()
-            }
+            SectionLabel(stringResource(R.string.my_settings))
+            SettingsCard(
+                theme = theme,
+                onThemeChange = onThemeChange,
+                language = language,
+                onLanguageChange = onLanguageChange,
+                showHidden = showHidden,
+                onShowHiddenChange = onShowHiddenChange,
+                localDirectoryEnabled = localDirectoryEnabled,
+                onLocalDirectoryChange = onLocalDirectoryChange,
+                appLockEnabled = appLockEnabled,
+                onAppLockChange = onAppLockChange,
+                serverVersion = serverVersion,
+                clientUpdate = clientUpdate,
+                showVersion = showVersion,
+            )
 
             Row(
                 modifier = Modifier
@@ -363,8 +280,8 @@ fun MyScreen(
                     onClick = onLogout,
                     modifier = Modifier
                         .widthIn(max = 220.dp)
-                        .height(44.dp),
-                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        .heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
                     ),
@@ -372,45 +289,224 @@ fun MyScreen(
                     Text(stringResource(R.string.my_logout))
                 }
             }
+            Spacer(Modifier.height(4.dp))
         }
     }
 
+    if (showServerDetails) {
+        ServerDetailsDialog(
+            profile = profile,
+            onDismiss = { showServerDetails = false },
+        )
+    }
 }
 
 @Composable
-private fun ActionGrid(
+private fun SectionLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(start = 4.dp, top = 2.dp),
+    )
+}
+
+@Composable
+private fun AccountSummaryCard(
+    profile: filehub.android.core.model.ServerProfile,
+    avatarUrl: String?,
+    imageLoader: ImageLoader?,
+    usage: UsageUiState,
+    showQuota: Boolean,
+    onOpenDetails: () -> Unit,
+) {
+    val context = LocalContext.current
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = profile.username.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (avatarUrl != null && imageLoader != null) {
+                        AsyncImage(
+                            model = avatarImageRequest(context, profile, avatarUrl),
+                            imageLoader = imageLoader,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape),
+                        )
+                    }
+                }
+                Spacer(Modifier.size(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = profile.username,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = profile.displayName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (showQuota) {
+                    Spacer(Modifier.size(8.dp))
+                    QuotaRing(usage)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClick = onOpenDetails)
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = profile.baseUrl,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.size(8.dp))
+                Text(
+                    text = tokenValidityText(profile.tokenExpiresAt),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                )
+                Icon(
+                    Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServerDetailsDialog(
+    profile: filehub.android.core.model.ServerProfile,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.my_server)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                InfoRow(stringResource(R.string.my_server), profile.baseUrl)
+                InfoRow(
+                    stringResource(R.string.my_token_expiry),
+                    tokenValidityText(profile.tokenExpiresAt),
+                )
+                Text(
+                    text = stringResource(R.string.my_token_expiry_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = stringResource(R.string.my_security_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.file_close))
+            }
+        },
+    )
+}
+
+private data class QuickActionItem(
+    val title: String,
+    val description: String,
+    val iconRes: Int,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun QuickActions(
     onTransfers: () -> Unit,
     onPhotoSync: () -> Unit,
     onFolderSync: () -> Unit,
     onShares: () -> Unit,
 ) {
+    val items = listOf(
+        QuickActionItem(
+            title = stringResource(R.string.my_transfers),
+            description = stringResource(R.string.my_action_transfers_desc),
+            iconRes = R.drawable.ic_transfer,
+            onClick = onTransfers,
+        ),
+        QuickActionItem(
+            title = stringResource(R.string.photo_sync_screen),
+            description = stringResource(R.string.my_action_photo_sync_desc),
+            iconRes = R.drawable.ic_file_image,
+            onClick = onPhotoSync,
+        ),
+        QuickActionItem(
+            title = stringResource(R.string.folder_sync_screen),
+            description = stringResource(R.string.my_action_folder_sync_desc),
+            iconRes = R.drawable.ic_file_folder,
+            onClick = onFolderSync,
+        ),
+        QuickActionItem(
+            title = stringResource(R.string.shares_title),
+            description = stringResource(R.string.my_action_shares_desc),
+            iconRes = R.drawable.ic_globe,
+            onClick = onShares,
+        ),
+    )
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val fourColumn = maxWidth >= 480.dp
-        if (fourColumn) {
+        if (maxWidth >= 520.dp) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                ActionButton(stringResource(R.string.my_transfers), onTransfers, Modifier.weight(1f))
-                ActionButton(stringResource(R.string.photo_sync_screen), onPhotoSync, Modifier.weight(1f))
-                ActionButton(stringResource(R.string.folder_sync_screen), onFolderSync, Modifier.weight(1f))
-                ActionButton(stringResource(R.string.shares_title), onShares, Modifier.weight(1f))
+                items.forEach { item ->
+                    QuickActionCard(item, Modifier.weight(1f))
+                }
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ActionButton(stringResource(R.string.my_transfers), onTransfers, Modifier.weight(1f))
-                    ActionButton(stringResource(R.string.photo_sync_screen), onPhotoSync, Modifier.weight(1f))
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ActionButton(stringResource(R.string.folder_sync_screen), onFolderSync, Modifier.weight(1f))
-                    ActionButton(stringResource(R.string.shares_title), onShares, Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                items.chunked(2).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowItems.forEach { item ->
+                            QuickActionCard(item, Modifier.weight(1f))
+                        }
+                    }
                 }
             }
         }
@@ -418,21 +514,422 @@ private fun ActionGrid(
 }
 
 @Composable
-private fun ActionButton(
-    label: String,
-    onClick: () -> Unit,
+private fun QuickActionCard(
+    item: QuickActionItem,
     modifier: Modifier = Modifier,
 ) {
-    OutlinedButton(
-        onClick = onClick,
-        modifier = modifier.height(44.dp),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp),
+    Surface(
+        modifier = modifier
+            .heightIn(min = 78.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = item.onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painter = painterResource(item.iconRes),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Spacer(Modifier.size(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = item.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsCard(
+    theme: String,
+    onThemeChange: (String) -> Unit,
+    language: String,
+    onLanguageChange: (String) -> Unit,
+    showHidden: Boolean,
+    onShowHiddenChange: (Boolean) -> Unit,
+    localDirectoryEnabled: Boolean,
+    onLocalDirectoryChange: (Boolean) -> Unit,
+    appLockEnabled: Boolean?,
+    onAppLockChange: (Boolean) -> Unit,
+    serverVersion: filehub.android.data.api.VersionDto?,
+    clientUpdate: ClientUpdateUiState,
+    showVersion: Boolean,
+) {
+    var languageMenu by remember { mutableStateOf(false) }
+    var themeMenu by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    ) {
+        Column {
+            SettingsDropdownRow(
+                label = stringResource(R.string.language),
+                value = languageLabel(language),
+                expanded = languageMenu,
+                onExpandedChange = { languageMenu = it },
+                items = listOf("system", "zh", "en").map { value ->
+                    languageLabel(value) to {
+                        onLanguageChange(value)
+                        languageMenu = false
+                    }
+                },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SettingsDropdownRow(
+                label = stringResource(R.string.theme),
+                value = themeLabel(theme),
+                expanded = themeMenu,
+                onExpandedChange = { themeMenu = it },
+                items = listOf("system", "light", "dark").map { value ->
+                    themeLabel(value) to {
+                        onThemeChange(value)
+                        themeMenu = false
+                    }
+                },
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SwitchSettingRow(
+                label = stringResource(R.string.show_hidden_files),
+                checked = showHidden,
+                onCheckedChange = onShowHiddenChange,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            SwitchSettingRow(
+                label = stringResource(R.string.local_storage_enable),
+                checked = localDirectoryEnabled,
+                onCheckedChange = onLocalDirectoryChange,
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            AppLockSettingRow(
+                enabled = appLockEnabled,
+                onEnabledChange = onAppLockChange,
+            )
+            if (showVersion) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                VersionSettingsRow(
+                    serverVersion = serverVersion,
+                    clientUpdate = clientUpdate,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDropdownRow(
+    label: String,
+    value: String,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    items: List<Pair<String, () -> Unit>>,
+) {
+    Box {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clickable(role = Role.Button) { onExpandedChange(true) }
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.size(4.dp))
+            Icon(
+                Icons.Filled.KeyboardArrowDown,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
+        ) {
+            items.forEach { (labelText, onClick) ->
+                DropdownMenuItem(
+                    text = { Text(labelText) },
+                    onClick = onClick,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SwitchSettingRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    supporting: String? = null,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = label, style = MaterialTheme.typography.bodyMedium)
+            if (supporting != null) {
+                Text(
+                    text = supporting,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        Spacer(Modifier.size(12.dp))
+        AppSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+        )
+    }
+}
+
+@Composable
+private fun AppLockSettingRow(
+    enabled: Boolean?,
+    onEnabledChange: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findAppLockActivity() }
+    val available = remember(context) { canUseAppLock(context) }
+    val enableTitle = stringResource(R.string.app_lock_enable_title)
+    val disableTitle = stringResource(R.string.app_lock_disable_title)
+    val promptSubtitle = stringResource(R.string.app_lock_prompt_subtitle)
+    val failed = stringResource(R.string.app_lock_failed)
+    SwitchSettingRow(
+        label = stringResource(R.string.app_lock),
+        checked = enabled == true,
+        onCheckedChange = { checked ->
+            val host = activity
+            if (host == null) {
+                Toast.makeText(context, failed, Toast.LENGTH_SHORT).show()
+                return@SwitchSettingRow
+            }
+            promptAppLock(
+                activity = host,
+                title = if (checked) enableTitle else disableTitle,
+                subtitle = promptSubtitle,
+                onSuccess = { onEnabledChange(checked) },
+                onFailure = {
+                    Toast.makeText(context, failed, Toast.LENGTH_SHORT).show()
+                },
+            )
+        },
+        enabled = available && enabled != null,
+        supporting = if (available) null else stringResource(R.string.app_lock_unavailable),
+    )
+}
+
+@Composable
+private fun VersionSettingsRow(
+    serverVersion: filehub.android.data.api.VersionDto?,
+    clientUpdate: ClientUpdateUiState,
+) {
+    val context = LocalContext.current
+    val release = clientUpdate.release
+    val releaseVersion = release?.version
+    val serverLatest = serverVersion?.latest
+    val clientNewer = release != null &&
+        filehub.android.data.ClientUpdateChecker.isNewer(release.version, BuildConfig.VERSION_NAME)
+    val serverNewer = serverVersion?.let {
+        it.checkEnabled && it.updateAvailable && !it.latest.isNullOrBlank()
+    } == true
+    var showDetails by remember { mutableStateOf(false) }
+    var updateIsClient by remember { mutableStateOf<Boolean?>(null) }
+
+    fun open(url: String) {
+        runCatching {
+            context.startActivity(
+                android.content.Intent(
+                    android.content.Intent.ACTION_VIEW,
+                    url.toUri(),
+                ),
+            )
+        }
+    }
+
+    val updateChip = when {
+        clientNewer -> stringResource(R.string.version_new, releaseVersion.orEmpty())
+        serverNewer -> stringResource(R.string.version_new, serverLatest.orEmpty())
+        else -> null
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(role = Role.Button) { showDetails = true }
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = label,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            text = stringResource(R.string.version_title),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
         )
+        if (updateChip != null) {
+            Text(
+                text = updateChip,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            Text(
+                text = BuildConfig.VERSION_NAME,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.size(4.dp))
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+
+    if (showDetails) {
+        val currentUpdate = updateIsClient
+        if (currentUpdate != null) {
+            val current = BuildConfig.VERSION_NAME
+            val latest = if (currentUpdate) release?.version.orEmpty() else serverVersion?.latest.orEmpty()
+            AlertDialog(
+                onDismissRequest = { updateIsClient = null },
+                title = {
+                    Text(
+                        stringResource(
+                            if (currentUpdate) {
+                                R.string.client_update_title
+                            } else {
+                                R.string.server_update_title
+                            },
+                        ),
+                    )
+                },
+                text = { Text(stringResource(R.string.client_update_body, current, latest)) },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            if (currentUpdate) {
+                                release?.url?.let(::open)
+                            } else {
+                                open("https://github.com/Llesue/filehub/releases/latest")
+                            }
+                            updateIsClient = null
+                            showDetails = false
+                        },
+                    ) {
+                        Text(
+                            stringResource(
+                                if (currentUpdate) {
+                                    R.string.open_download_page
+                                } else {
+                                    R.string.open_release_page
+                                },
+                            ),
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { updateIsClient = null }) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                },
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { showDetails = false },
+                title = { Text(stringResource(R.string.version_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        VersionRow(
+                            label = stringResource(R.string.client_version),
+                            value = BuildConfig.VERSION_NAME,
+                            chip = if (clientNewer) {
+                                stringResource(R.string.version_new, releaseVersion.orEmpty())
+                            } else {
+                                null
+                            },
+                            onChipClick = {
+                                updateIsClient = true
+                            },
+                        )
+                        VersionRow(
+                            label = stringResource(R.string.server_version),
+                            value = serverVersion?.version ?: "—",
+                            chip = if (serverNewer) {
+                                stringResource(
+                                    R.string.version_new,
+                                    serverLatest.orEmpty(),
+                                )
+                            } else {
+                                null
+                            },
+                            onChipClick = {
+                                updateIsClient = false
+                            },
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showDetails = false }) {
+                        Text(stringResource(R.string.file_close))
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -513,103 +1010,6 @@ private fun QuotaRing(usage: UsageUiState) {
 }
 
 @Composable
-private fun VersionCard(
-    serverVersion: filehub.android.data.api.VersionDto?,
-    clientUpdate: ClientUpdateUiState,
-) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val release = clientUpdate.release
-    val clientNewer = release != null &&
-        filehub.android.data.ClientUpdateChecker.isNewer(release.version, BuildConfig.VERSION_NAME)
-    val serverNewer = serverVersion?.let {
-        it.checkEnabled && it.updateAvailable && !it.latest.isNullOrBlank()
-    } == true
-    var dialog by remember { mutableStateOf(false) }
-    var dialogIsClient by remember { mutableStateOf(true) }
-
-    fun open(url: String) {
-        runCatching {
-            context.startActivity(
-                android.content.Intent(
-                    android.content.Intent.ACTION_VIEW,
-                    android.net.Uri.parse(url),
-                ),
-            )
-        }
-    }
-
-    InfoCard(title = stringResource(R.string.version_title)) {
-        VersionRow(
-            label = stringResource(R.string.client_version),
-            value = BuildConfig.VERSION_NAME,
-            chip = if (clientNewer) {
-                stringResource(R.string.version_new, release.version)
-            } else {
-                null
-            },
-            onChipClick = {
-                dialogIsClient = true
-                dialog = true
-            },
-        )
-        VersionRow(
-            label = stringResource(R.string.server_version),
-            value = serverVersion?.version ?: "—",
-            chip = if (serverNewer) {
-                stringResource(R.string.version_new, serverVersion.latest.orEmpty())
-            } else {
-                null
-            },
-            onChipClick = {
-                dialogIsClient = false
-                dialog = true
-            },
-        )
-    }
-
-    if (dialog) {
-        val current = BuildConfig.VERSION_NAME
-        val latest = if (dialogIsClient) release?.version.orEmpty() else serverVersion?.latest.orEmpty()
-        AlertDialog(
-            onDismissRequest = { dialog = false },
-            title = {
-                Text(
-                    stringResource(
-                        if (dialogIsClient) R.string.client_update_title else R.string.server_update_title,
-                    ),
-                )
-            },
-            text = {
-                Text(stringResource(R.string.client_update_body, current, latest))
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        dialog = false
-                        if (dialogIsClient) {
-                            release?.url?.let(::open)
-                        } else {
-                            open("https://github.com/Llesue/filehub/releases/latest")
-                        }
-                    },
-                ) {
-                    Text(
-                        stringResource(
-                            if (dialogIsClient) R.string.open_download_page else R.string.open_release_page,
-                        ),
-                    )
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { dialog = false }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
-            },
-        )
-    }
-}
-
-@Composable
 private fun VersionRow(
     label: String,
     value: String,
@@ -643,149 +1043,6 @@ private fun VersionRow(
 }
 
 @Composable
-private fun AppLockCard(
-    enabled: Boolean?,
-    onEnabledChange: (Boolean) -> Unit,
-) {
-    val context = LocalContext.current
-    val activity = remember(context) { context.findAppLockActivity() }
-    val available = remember(context) { canUseAppLock(context) }
-    val enableTitle = stringResource(R.string.app_lock_enable_title)
-    val disableTitle = stringResource(R.string.app_lock_disable_title)
-    val promptSubtitle = stringResource(R.string.app_lock_prompt_subtitle)
-    val failed = stringResource(R.string.app_lock_failed)
-    InfoCard(title = stringResource(R.string.security), spacing = 4.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.app_lock),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(Modifier.height(3.dp))
-                Text(
-                    text = stringResource(
-                        if (available) R.string.app_lock_desc else R.string.app_lock_unavailable,
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.size(12.dp))
-            Switch(
-                checked = enabled == true,
-                enabled = available && enabled != null,
-                onCheckedChange = { checked ->
-                    val host = activity
-                    if (host == null) {
-                        Toast.makeText(context, failed, Toast.LENGTH_SHORT).show()
-                        return@Switch
-                    }
-                    promptAppLock(
-                        activity = host,
-                        title = if (checked) enableTitle else disableTitle,
-                        subtitle = promptSubtitle,
-                        onSuccess = { onEnabledChange(checked) },
-                        onFailure = {
-                            Toast.makeText(context, failed, Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                },
-            )
-        }
-    }
-}
-
-@Composable
-private fun AppearanceCard(
-    theme: String,
-    onThemeChange: (String) -> Unit,
-    language: String,
-    onLanguageChange: (String) -> Unit,
-    showHidden: Boolean,
-    onShowHiddenChange: (Boolean) -> Unit,
-) {
-    var themeMenu by remember { mutableStateOf(false) }
-    var languageMenu by remember { mutableStateOf(false) }
-    InfoCard(title = stringResource(R.string.appearance), spacing = 4.dp) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(modifier = Modifier.weight(1f)) {
-                SettingTile(
-                    label = stringResource(R.string.language),
-                    value = languageLabel(language),
-                    onClick = { languageMenu = true },
-                )
-                DropdownMenu(expanded = languageMenu, onDismissRequest = { languageMenu = false }) {
-                    listOf("system", "zh", "en").forEach { value ->
-                        DropdownMenuItem(
-                            text = { Text(languageLabel(value)) },
-                            onClick = {
-                                onLanguageChange(value)
-                                languageMenu = false
-                            },
-                        )
-                    }
-                }
-            }
-            Box(modifier = Modifier.weight(1f)) {
-                SettingTile(
-                    label = stringResource(R.string.theme),
-                    value = themeLabel(theme),
-                    onClick = { themeMenu = true },
-                )
-                DropdownMenu(expanded = themeMenu, onDismissRequest = { themeMenu = false }) {
-                    listOf("system", "light", "dark").forEach { value ->
-                        DropdownMenuItem(
-                            text = { Text(themeLabel(value)) },
-                            onClick = {
-                                onThemeChange(value)
-                                themeMenu = false
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-        AppSwitchRow(
-            label = stringResource(R.string.show_hidden_files),
-            checked = showHidden,
-            onCheckedChange = onShowHiddenChange,
-            description = stringResource(R.string.show_hidden_files_hint),
-        )
-    }
-}
-
-@Composable
-private fun SettingTile(
-    label: String,
-    value: String,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-@Composable
 private fun languageLabel(value: String): String = when (value) {
     "zh" -> stringResource(R.string.language_zh)
     "en" -> stringResource(R.string.language_en)
@@ -797,34 +1054,6 @@ private fun themeLabel(value: String): String = when (value) {
     "light" -> stringResource(R.string.theme_light)
     "dark" -> stringResource(R.string.theme_dark)
     else -> stringResource(R.string.theme_system)
-}
-
-@Composable
-private fun InfoCard(
-    title: String,
-    spacing: Dp = 8.dp,
-    action: (@Composable () -> Unit)? = null,
-    content: @Composable () -> Unit,
-) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-    ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                action?.invoke()
-            }
-            content()
-        }
-    }
 }
 
 @Composable

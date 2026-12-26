@@ -1,5 +1,6 @@
 package filehub.android.ui
 
+import filehub.android.data.local.isLocalStorageRootId
 import android.app.Application
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -14,6 +15,9 @@ import filehub.android.core.model.FileRoot
 import filehub.android.core.model.FileSort
 import filehub.android.core.model.SortOrder
 import filehub.android.data.FilesRepository
+import filehub.android.data.local.LocalBrowserFsFactory
+import filehub.android.data.local.LocalEntry
+import filehub.android.data.local.SettingsStore
 import filehub.android.data.SessionRepository
 import filehub.android.data.api.FileHubApiException
 import filehub.android.data.toUserMessage
@@ -58,6 +62,7 @@ class DirectoryPickerViewModel(
     private val application: Application,
     private val filesRepository: FilesRepository,
     private val sessionRepository: SessionRepository,
+    private val settingsStore: SettingsStore,
 ) : ViewModel() {
     private val _state = MutableStateFlow(DirectoryPickerState())
     val state: StateFlow<DirectoryPickerState> = _state.asStateFlow()
@@ -75,8 +80,27 @@ class DirectoryPickerViewModel(
         excludeRootId: Long? = null,
         excludePaths: List<String> = emptyList(),
         showPreserveMtime: Boolean = false,
+        allowLocalStorage: Boolean = false,
     ) {
-        val availableRoots = selectableRoots(roots)
+        val localRoots = if (allowLocalStorage) {
+            LocalBrowserFsFactory.storageVolumes(application).map { volume ->
+                FileRoot(
+                    id = volume.rootId,
+                    alias = if (volume.isPrimary) {
+                        application.getString(R.string.local_storage_title)
+                    } else {
+                        volume.label
+                    },
+                    readOnly = false,
+                    kind = "on_device",
+                    mountId = null,
+                    online = true,
+                )
+            }
+        } else {
+            emptyList()
+        }
+        val availableRoots = localRoots + selectableRoots(roots)
         val root = availableRoots.firstOrNull { it.id == initialRootId }
             ?: availableRoots.firstOrNull()
             ?: return
@@ -174,6 +198,7 @@ class DirectoryPickerViewModel(
     fun loadMore() {
         val current = _state.value
         val rootId = current.rootId ?: return
+        if (isLocalStorageRootId(rootId)) return
         val cursor = current.nextCursor ?: return
         if (current.loading || current.loadingMore) return
         val profile = sessionRepository.state.value.active ?: return
@@ -226,13 +251,33 @@ class DirectoryPickerViewModel(
     fun createFolder(name: String) {
         val current = _state.value
         val rootId = current.rootId ?: return
-        val profile = sessionRepository.state.value.active ?: return
         val folder = name.trim()
         if (folder.isEmpty()) return
         if (current.rootReadOnly) {
             _state.update { it.copy(error = application.getString(R.string.directory_picker_read_only)) }
             return
         }
+        if (isLocalStorageRootId(rootId)) {
+            viewModelScope.launch {
+                runCatching {
+                    val fs = LocalBrowserFsFactory.openLocalRoot(application, settingsStore, rootId)
+                        ?: error(application.getString(R.string.local_files_error_permission))
+                    fs.createDir(fs.keyForRelative(current.path), folder)
+                }.onSuccess {
+                    val path = if (current.path.isEmpty()) folder else "${current.path}/$folder"
+                    navigate(path)
+                }.onFailure { error ->
+                    error.rethrowIfCancellation()
+                    _state.update {
+                        it.copy(
+                            error = error.localErrorMessage(application),
+                        )
+                    }
+                }
+            }
+            return
+        }
+        val profile = sessionRepository.state.value.active ?: return
         viewModelScope.launch {
             runCatching { filesRepository.mkdir(profile, rootId, current.path, folder) }
                 .onSuccess {
@@ -263,6 +308,35 @@ class DirectoryPickerViewModel(
         }
         if (current.rootReadOnly) {
             _state.update { it.copy(error = application.getString(R.string.directory_picker_read_only)) }
+            return
+        }
+        if (isLocalStorageRootId(rootId)) {
+            _state.update { it.copy(checking = true, error = null, missingPath = null) }
+            viewModelScope.launch {
+                runCatching {
+                    val fs = LocalBrowserFsFactory.openLocalRoot(application, settingsStore, rootId)
+                        ?: error(application.getString(R.string.local_files_error_permission))
+                    val entry = fs.entry(fs.keyForRelative(normalized))
+                        ?: error(application.getString(R.string.local_files_error_operation))
+                    if (!entry.isDir) error(application.getString(R.string.directory_picker_file_conflict))
+                }.onSuccess {
+                    _state.update {
+                        it.copy(
+                            checking = false,
+                            pickedRootId = rootId,
+                            pickedPath = normalized,
+                        )
+                    }
+                }.onFailure { error ->
+                    error.rethrowIfCancellation()
+                    _state.update {
+                        it.copy(
+                            checking = false,
+                            error = error.localErrorMessage(application),
+                        )
+                    }
+                }
+            }
             return
         }
         val profile = sessionRepository.state.value.active ?: return
@@ -342,6 +416,48 @@ class DirectoryPickerViewModel(
     }
 
     private fun load(rootId: Long, path: String) {
+        val requested = path
+        val requestGeneration = ++generation
+        if (isLocalStorageRootId(rootId)) {
+            loadJob = viewModelScope.launch {
+                runCatching {
+                    val fs = LocalBrowserFsFactory.openLocalRoot(application, settingsStore, rootId)
+                        ?: error(application.getString(R.string.local_files_error_permission))
+                    fs.list(fs.keyForRelative(requested), sessionRepository.state.value.showHidden)
+                        .filter { it.isDir }
+                        .map { it.toPickerEntry() }
+                }.onSuccess { entries ->
+                    if (requestGeneration != generation || _state.value.rootId != rootId) {
+                        return@onSuccess
+                    }
+                    _state.update {
+                        it.copy(
+                            path = requested,
+                            directories = mergeDirectories(emptyList(), entries),
+                            loading = false,
+                            nextCursor = null,
+                            error = null,
+                            missingPath = null,
+                        )
+                    }
+                }.onFailure { error ->
+                    if (requestGeneration != generation || _state.value.rootId != rootId) {
+                        return@onFailure
+                    }
+                    error.rethrowIfCancellation()
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            directories = emptyList(),
+                            nextCursor = null,
+                            error = error.localErrorMessage(application),
+                            missingPath = null,
+                        )
+                    }
+                }
+            }
+            return
+        }
         val profile = sessionRepository.state.value.active ?: run {
             _state.update {
                 it.copy(
@@ -351,8 +467,6 @@ class DirectoryPickerViewModel(
             }
             return
         }
-        val requested = path
-        val requestGeneration = ++generation
         loadJob = viewModelScope.launch {
             runCatching {
                 filesRepository.list(
@@ -398,6 +512,17 @@ class DirectoryPickerViewModel(
         }
     }
 
+    private fun LocalEntry.toPickerEntry(): FileEntry = FileEntry(
+        name = name,
+        isDir = isDir,
+        isSymlink = false,
+        size = size,
+        modified = modified,
+        mimeType = mimeType,
+        hasPreview = false,
+        symlinkState = null,
+    )
+
     /**
      * FileHub answers "parent directory does not exist" with INVALID_PATH
      * (400) instead of 404 when more than the last segment is missing.
@@ -441,6 +566,7 @@ class DirectoryPickerViewModel(
                     app,
                     app.container.filesRepository,
                     app.container.sessionRepository,
+                    app.container.settingsStore,
                 )
             }
         }

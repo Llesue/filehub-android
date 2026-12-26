@@ -14,6 +14,9 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import filehub.android.core.model.ServerProfile
+import filehub.android.data.local.LocalEntry
+import filehub.android.data.share.ShareStorage
+import filehub.android.data.share.StagedSharedFile
 import java.io.File
 import java.io.FileInputStream
 import java.util.UUID
@@ -66,6 +69,105 @@ class TransferRepository(
         item
     }.getOrNull()
 
+    internal suspend fun enqueueStagedUpload(
+        profile: ServerProfile,
+        rootId: Long,
+        remoteDir: String,
+        file: StagedSharedFile,
+    ): TransferItem {
+        val path = file.path ?: error("shared file was not staged")
+        if (file.error != null) error(file.error)
+        val dir = remoteDir.trim('/')
+        val item = TransferItem(
+            id = UUID.randomUUID().toString(),
+            kind = TransferKind.UPLOAD,
+            profileId = profile.id,
+            baseUrl = profile.baseUrl,
+            rootId = rootId,
+            remoteDir = dir,
+            remotePath = join(dir, file.name),
+            name = file.name,
+            size = file.size,
+            mimeType = file.mimeType,
+            localUri = Uri.fromFile(File(path)).toString(),
+            mtime = file.mtime,
+            chunkSize = UPLOAD_CHUNK_BYTES,
+            ephemeral = true,
+        )
+        store.upsert(item)
+        enqueue(item)
+        return item
+    }
+
+    internal suspend fun enqueueLocalUpload(
+        profile: ServerProfile,
+        rootId: Long,
+        remoteDir: String,
+        entry: LocalEntry,
+        mtime: Long,
+        moveGroupId: String? = null,
+        moveLocalKey: String? = null,
+        moveLocalAccess: String? = null,
+    ): TransferItem {
+        val dir = remoteDir.trim('/')
+        val item = TransferItem(
+            id = UUID.randomUUID().toString(),
+            kind = TransferKind.UPLOAD,
+            profileId = profile.id,
+            baseUrl = profile.baseUrl,
+            rootId = rootId,
+            remoteDir = dir,
+            remotePath = join(dir, entry.name),
+            name = entry.name,
+            size = entry.size,
+            mimeType = entry.mimeType.ifBlank { "application/octet-stream" },
+            localUri = entry.uri,
+            mtime = mtime,
+            chunkSize = UPLOAD_CHUNK_BYTES,
+            ensureRemoteDir = true,
+            moveGroupId = moveGroupId,
+            moveLocalKey = moveLocalKey,
+            moveLocalAccess = moveLocalAccess,
+        )
+        store.upsert(item)
+        enqueue(item)
+        return item
+    }
+
+    internal suspend fun enqueueLocalDownload(
+        profile: ServerProfile,
+        rootId: Long,
+        remotePath: String,
+        targetUri: String,
+        name: String,
+        size: Long,
+        mimeType: String,
+        mtime: Long,
+        moveGroupId: String? = null,
+        moveRemotePath: String? = null,
+    ): TransferItem {
+        val item = TransferItem(
+            id = UUID.randomUUID().toString(),
+            kind = TransferKind.DOWNLOAD,
+            profileId = profile.id,
+            baseUrl = profile.baseUrl,
+            rootId = rootId,
+            remoteDir = remotePath.substringBeforeLast('/', ""),
+            remotePath = remotePath,
+            name = name,
+            size = size,
+            mimeType = mimeType,
+            localUri = "",
+            mtime = mtime,
+            localTargetUri = targetUri,
+            moveGroupId = moveGroupId,
+            moveRemotePath = moveRemotePath,
+        )
+        store.upsert(item)
+        enqueue(item)
+        return item
+    }
+
     suspend fun enqueueDownload(
         profile: ServerProfile,
         rootId: Long,
@@ -117,9 +219,23 @@ class TransferRepository(
     suspend fun remove(item: TransferItem) {
         WorkManager.getInstance(context).cancelUniqueWork(workName(item.id))
         store.remove(item.id)
+        cleanupEphemeral(item)
     }
 
-    suspend fun clearCompleted() = store.clearCompleted()
+    suspend fun clearCompleted() {
+        val ephemeral = store.all()
+            .filter {
+                it.ephemeral &&
+                    (it.status == TransferStatus.COMPLETED || it.status == TransferStatus.CANCELLED)
+            }
+        store.clearCompleted()
+        ephemeral.forEach(::cleanupEphemeral)
+    }
+
+    private fun cleanupEphemeral(item: TransferItem) {
+        if (!item.ephemeral) return
+        ShareStorage.deleteStagedFile(context, item.localUri)
+    }
 
     private fun enqueue(item: TransferItem) {
         val constraints = Constraints.Builder()

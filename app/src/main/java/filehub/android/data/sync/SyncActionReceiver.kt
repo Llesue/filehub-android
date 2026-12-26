@@ -19,35 +19,41 @@ class SyncActionReceiver : BroadcastReceiver() {
         val kind = SyncRunKind.from(
             intent.getStringExtra(SyncNotificationActions.EXTRA_KIND) ?: return,
         )
+        val rawTaskId = intent.getStringExtra(SyncNotificationActions.EXTRA_TASK)
+            ?.takeIf { it.isNotBlank() }
+        val folderTaskId = rawTaskId ?: legacyFolderTaskId(profileId)
         val app = context.applicationContext as? FileHubApplication ?: return
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                val runs = when (kind) {
-                    SyncRunKind.PHOTO -> app.container.photoSyncRepository.runs
-                    SyncRunKind.FOLDER -> app.container.folderSyncRepository.runs
-                }
                 when (action) {
                     SyncNotificationActions.ACTION_STOP,
                     SyncNotificationActions.ACTION_CANCEL,
                     -> {
                         val cancel = action == SyncNotificationActions.ACTION_CANCEL
-                        when (kind) {
-                            SyncRunKind.PHOTO -> app.container.photoSyncRepository
-                                .requestStop(profileId, cancel)
-                            SyncRunKind.FOLDER -> app.container.folderSyncRepository
-                                .requestStop(profileId, cancel)
-                        }
                         val phase = if (cancel) SyncPhase.CANCELLING else SyncPhase.STOPPING
-                        runs.current(profileId, kind)?.let { run ->
-                            runs.progress(run, phase = phase)
+                        when (kind) {
+                            SyncRunKind.PHOTO -> {
+                                app.container.photoSyncRepository.requestStop(profileId, cancel)
+                                val runs = app.container.photoSyncRepository.runs
+                                runs.current(profileId, kind)?.let { run ->
+                                    runs.progress(run, phase = phase)
+                                }
+                            }
+                            SyncRunKind.FOLDER -> {
+                                app.container.folderSyncRepository.requestStop(folderTaskId, cancel)
+                                val runs = app.container.folderSyncRepository.runs
+                                runs.current(profileId, kind, folderTaskId)?.let { run ->
+                                    runs.progress(run, phase = phase)
+                                }
+                            }
                         }
                     }
                     SyncNotificationActions.ACTION_CONTINUE,
                     SyncNotificationActions.ACTION_RETRY,
                     -> when (kind) {
                         SyncRunKind.PHOTO -> app.container.photoSyncRepository.syncNow(profileId)
-                        SyncRunKind.FOLDER -> app.container.folderSyncRepository.syncNow(profileId)
+                        SyncRunKind.FOLDER -> app.container.folderSyncRepository.syncNow(folderTaskId)
                     }
                 }
             } finally {

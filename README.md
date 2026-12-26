@@ -12,8 +12,8 @@ It is built for people who run one or more FileHub instances. Manage every serve
 ## Focus
 
 - **Multiple FileHub instances.** Add several servers, switch between them without logging out, and keep a separate device token, roots, sync settings and schedule for each one.
-- **Photo sync that behaves like a backup.** Pick albums, include videos, preserve capture time and GPS EXIF, hash content, verify uploads, skip unchanged files, and resolve conflicts without overwriting either side.
-- **Folder sync for any SAF folder.** Upload, download or sync both ways with a three-way baseline, per-file conflict handling and optional delete propagation.
+- **Photo sync that behaves like a backup.** Pick albums, include videos, preserve capture time and GPS EXIF, hash content, verify uploads, skip unchanged files, and resolve conflicts without overwriting either side. Large first backups continue in batches with cumulative progress across checkpoints.
+- **Folder sync for any SAF folder — or the whole shared storage.** Upload, download or sync both ways with a three-way baseline, per-file conflict handling and optional delete propagation. System folder access is the default; broader file access is requested only when you choose it.
 - **One app across devices.** The same build adapts to phone portrait, phone landscape, tablet and car head units, with layouts that use the available width instead of stretching a phone UI.
 
 ## Features
@@ -43,7 +43,8 @@ It is built for people who run one or more FileHub instances. Manage every serve
 - Incremental photo scans with MediaStore watermarks; unchanged files are skipped without per-file hash requests
 - SHA-256 content hashing, upload verification, same-name comparison and same-size cross-name dedupe
 - GPS EXIF preservation through `ACCESS_MEDIA_LOCATION` and `MediaStore.setRequireOriginal`
-- Folder sync: SAF folder selection, upload/download/two-way modes, three-way base state, conflicts kept as separate entries, and delete sync guarded by explicit confirmation
+- Folder sync: multiple independent sync tasks per server, SAF folder selection by default plus on-demand file access for the whole shared storage or restricted folders such as Downloads; upload/download/two-way modes, three-way base state, conflicts kept as separate entries, and delete sync guarded by explicit confirmation. Progress only counts files participating in the chosen direction and accumulates across checkpoints instead of showing a premature completion.
+- Optional local storage entry: browse, search and manage on-device files (create, rename, recursive delete, copy/move between local folders as durable WorkManager background tasks with progress and cancel, ZIP create/extract as durable background tasks with progress and cancel), shared browser behavior layer (per-folder sorting/view/scroll state, selection, list/grid cards, search field, details dialog). Local storage is embedded in the same landscape column browser and tablet sidebar shell as remote roots (with local folder columns, path bar/volume switch/refresh, shared toolbars, selection and inline text/Markdown preview/search dialogs), keeps long filenames extensible, and supports in-app preview for images (rotate/zoom), videos, audio (global media session), PDF, text and Markdown (encoding selection, wrap, editing/save, local Markdown images and links), details (EXIF, media metadata, folder size/count), storage volume switching, and recursive copy or move between phone storage and server roots
 - Per-file conflict page with keep-phone / keep-server resolution followed by an automatic re-sync
 - Sync run state, live step indicator, bounded log, notifications with stop/cancel/continue/retry and a privacy-safe lock-screen version
 - Schedule from 15 minutes to weekly, or manual only; each server has its own schedule
@@ -51,6 +52,7 @@ It is built for people who run one or more FileHub instances. Manage every serve
 
 ### Sharing
 
+- Upload to FileHub from the Android share sheet or "Open with" in other apps (including file-opening flows from chat apps); shared files are staged privately, confirmed with a target folder, and added to the upload queue
 - Password, expiry and read-only controls
 - QR cards and stable links
 - Public share viewer inside the app

@@ -1,5 +1,9 @@
 package filehub.android.ui
 
+import filehub.android.data.sync.LocalFolderAccess
+import filehub.android.data.local.isLocalStorageRootId
+import filehub.android.data.local.LocalBrowserFsFactory
+import filehub.android.FileHubApplication
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -50,6 +54,7 @@ import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -163,10 +168,12 @@ fun FileBrowserScreen(
     columnMode: Boolean = false,
     tabletMode: Boolean = false,
     tabletCreateRequest: Int = 0,
+    onTabletCreateRequestConsumed: (() -> Unit)? = null,
     columnHeaderVisible: Boolean = true,
     onColumnHeaderScroll: ((Int) -> Unit)? = null,
     onColumnBack: (() -> Unit)? = null,
     onEnterDirectory: ((FileEntry) -> Unit)? = null,
+    onOpenLocalDirectory: (() -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -190,12 +197,35 @@ fun FileBrowserScreen(
         contextEntry = null
     }
     LaunchedEffect(tabletCreateRequest) {
-        if (tabletMode && tabletCreateRequest > 0) createSheet = true
+        if (tabletMode && tabletCreateRequest > 0) {
+            val current = viewModel.state.value
+            val entry = current.previewEntry
+            val textOpen = entry != null && !entry.isDir && (
+                entry.kind == FileKind.Text ||
+                    entry.kind == FileKind.Code ||
+                    entry.kind == FileKind.Config ||
+                    entry.isMarkdown ||
+                    current.previewAsText
+                )
+            if (!textOpen) createSheet = true
+            onTabletCreateRequestConsumed?.invoke()
+        }
     }
     LaunchedEffect(Unit) {
         browserFocus.requestFocus()
     }
     val context = LocalContext.current
+    val appContext = context.applicationContext as FileHubApplication
+    val localStorageEnabled by appContext.container.settingsStore.localDirectoryEnabled
+        .collectAsStateWithLifecycle(initialValue = false)
+    val localStorageSafUri by appContext.container.settingsStore.localDirectorySafUri
+        .collectAsStateWithLifecycle(initialValue = "")
+    val localStorageAvailable = localStorageEnabled && if (!LocalFolderAccess.canUseFileAccess()) {
+        localStorageSafUri.isNotBlank() &&
+            LocalBrowserFsFactory.hasPersistedPermission(context, localStorageSafUri)
+    } else {
+        LocalFolderAccess.hasFileAccess(context)
+    }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
     var cameraFile by remember { mutableStateOf<File?>(null) }
     var cameraTargetPath by remember { mutableStateOf<String?>(null) }
@@ -279,6 +309,7 @@ fun FileBrowserScreen(
                 current.profile?.serverVersion,
                 "0.3.0",
             ),
+            allowLocalStorage = localStorageAvailable,
         )
     }
 
@@ -386,6 +417,7 @@ fun FileBrowserScreen(
                     allowEditing = textEntry.writable && !state.readOnly,
                     markdownImages = viewModel.markdownImageContext(textEntry, path),
                     onOpenLink = viewModel::openMarkdownTarget,
+                    dockOutline = tabletMode,
                 )
             } else {
                 DocumentLoading(
@@ -445,18 +477,11 @@ fun FileBrowserScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (state.selectionMode) {
-                IconButton(onClick = { viewModel.clearSelection() }) {
-                    Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.selection_cancel))
-                }
-                Text(
-                    text = stringResource(R.string.selection_selected, state.selected.size),
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
+                BrowserSelectionHeader(
+                    count = state.selected.size,
+                    onClose = viewModel::clearSelection,
+                    onSelectAll = viewModel::selectAll,
                 )
-                TextButton(onClick = viewModel::selectAll) {
-                    Text(stringResource(R.string.selection_select_all))
-                }
             } else if (compact) {
                 IconButton(onClick = onBack) {
                     Icon(
@@ -523,30 +548,17 @@ fun FileBrowserScreen(
                     onSort = viewModel::setSort,
                 )
             } else {
-                onColumnBack?.let { back ->
-                    IconButton(onClick = back) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.common_back),
-                        )
-                    }
-                }
-                Text(
-                    text = state.path.substringAfterLast('/')
+                BrowserColumnToolbar(
+                    title = state.path.substringAfterLast('/')
                         .ifEmpty { state.root?.alias.orEmpty() },
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                if (state.root?.isRemote != true) {
-                    IconButton(onClick = { onSearch(state.root?.id) }) {
-                        Icon(Icons.Filled.Search, contentDescription = null)
-                    }
-                }
-                IconButton(
-                    onClick = {
+                    onBack = onColumnBack,
+                    onSearch = if (state.root?.isRemote != true) {
+                        { onSearch(state.root?.id) }
+                    } else {
+                        null
+                    },
+                    view = state.view,
+                    onToggleView = {
                         viewModel.setView(
                             if (state.view == BrowserViewMode.List) {
                                 BrowserViewMode.Grid
@@ -555,48 +567,30 @@ fun FileBrowserScreen(
                             },
                         )
                     },
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            if (state.view == BrowserViewMode.List) {
-                                R.drawable.ic_view_grid
-                            } else {
-                                R.drawable.ic_view_list
-                            },
-                        ),
-                        contentDescription = stringResource(
-                            if (state.view == BrowserViewMode.List) {
-                                R.string.file_view_grid
-                            } else {
-                                R.string.file_view_list
-                            },
-                        ),
-                    )
-                }
-                SortChip(
                     sort = state.sort,
                     order = state.order,
-                    remote = state.root?.isRemote == true,
+                    sortRemote = state.root?.isRemote == true,
                     onSort = viewModel::setSort,
-                )
-                if (!state.readOnly) {
-                    IconButton(onClick = { createSheet = true }) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_upload),
-                            contentDescription = stringResource(R.string.transfer_upload_action),
-                        )
-                    }
-                }
-                if (shell == ShellMode.Wide) {
-                    onOpenMy?.let { open ->
-                        IconButton(onClick = open) {
-                            Icon(
-                                Icons.Filled.Person,
-                                contentDescription = stringResource(R.string.tab_my),
-                            )
+                    onCreate = if (!state.readOnly) {
+                        { createSheet = true }
+                    } else {
+                        null
+                    },
+                    trailing = if (shell == ShellMode.Wide) {
+                        onOpenMy?.let { open ->
+                            {
+                                IconButton(onClick = open) {
+                                    Icon(
+                                        Icons.Filled.Person,
+                                        contentDescription = stringResource(R.string.tab_my),
+                                    )
+                                }
+                            }
                         }
-                    }
-                }
+                    } else {
+                        null
+                    },
+                )
             }
         }
         }
@@ -698,7 +692,7 @@ fun FileBrowserScreen(
 
         val listState = rememberLazyListState()
         val gridState = rememberLazyGridState()
-        val tabletListState = rememberLazyGridState()
+        val tabletListState = rememberLazyListState()
         val currentPath by rememberUpdatedState(state.path)
 
         LaunchedEffect(listState) {
@@ -931,25 +925,21 @@ fun FileBrowserScreen(
                             .fillMaxWidth(),
                     ) {
                         if (state.view == BrowserViewMode.List && tabletMode) {
-                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                val columns = tabletListColumns(maxWidth.value)
-                                LazyVerticalGrid(
-                                    state = tabletListState,
-                                    columns = GridCells.Fixed(columns),
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                        start = 8.dp,
-                                        end = 8.dp,
-                                        top = 4.dp,
-                                        bottom = 16.dp,
-                                    ),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    gridItems(
-                                        state.entries,
-                                        key = { it.name + it.modified + it.size },
-                                    ) { entry ->
+                            LazyColumn(
+                                state = tabletListState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                    start = 8.dp,
+                                    end = 8.dp,
+                                    top = 4.dp,
+                                    bottom = 16.dp,
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(
+                                    state.entries,
+                                    key = { it.name + it.modified + it.size },
+                                ) { entry ->
                                         Surface(
                                             modifier = Modifier.fillMaxWidth(),
                                             shape = RoundedCornerShape(10.dp),
@@ -970,11 +960,23 @@ fun FileBrowserScreen(
                                                 dirSizeState = viewModel.dirSizeState(entry),
                                                 onRequestDirSize = { viewModel.requestDirSize(entry) },
                                                 showCheckbox = true,
-                                                selectOnClick = false,
+                                                selectOnClick = true,
                                                 minHeight = 76.dp,
                                                 thumbSize = 56.dp,
                                                 verticalPadding = 8.dp,
-                                                onLongPress = { contextEntry = entry },
+                                                onLongPress = { viewModel.toggleSelection(entry) },
+                                                trailing = {
+                                                    IconButton(
+                                                        onClick = { contextEntry = entry },
+                                                        modifier = Modifier.size(36.dp),
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Filled.MoreVert,
+                                                            contentDescription = stringResource(R.string.file_more),
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                },
                                                 contextMenuExpanded = contextEntry?.name == entry.name &&
                                                     contextEntry?.modified == entry.modified,
                                                 onDismissContextMenu = { contextEntry = null },
@@ -996,17 +998,19 @@ fun FileBrowserScreen(
                                                             },
                                                         )
                                                     }
-                                                    if (entry.readable && !state.readOnly &&
+                                                    if (entry.readable &&
                                                         (state.root?.isRemote != true || remoteOps)
                                                     ) {
-                                                        ContextAction(
-                                                            text = stringResource(R.string.context_zip),
-                                                            onClick = {
-                                                                contextEntry = null
-                                                                zipTargets = listOf(entry)
-                                                                zipDialog = true
-                                                            },
-                                                        )
+                                                        if (!state.readOnly) {
+                                                            ContextAction(
+                                                                text = stringResource(R.string.context_zip),
+                                                                onClick = {
+                                                                    contextEntry = null
+                                                                    zipTargets = listOf(entry)
+                                                                    zipDialog = true
+                                                                },
+                                                            )
+                                                        }
                                                         ContextAction(
                                                             text = stringResource(R.string.file_action_share),
                                                             onClick = {
@@ -1034,7 +1038,7 @@ fun FileBrowserScreen(
                                                             },
                                                         )
                                                     }
-                                                    if (!state.readOnly && entry.canDelete) {
+                                                    if (!state.readOnly && entry.writable && entry.canDelete) {
                                                         ContextAction(
                                                             text = stringResource(R.string.move_to),
                                                             onClick = {
@@ -1084,7 +1088,6 @@ fun FileBrowserScreen(
                                     state.nextCursor?.let { cursor ->
                                         item(
                                             key = "tablet-footer-$cursor",
-                                            span = { GridItemSpan(maxLineSpan) },
                                         ) {
                                             LaunchedEffect(cursor) { viewModel.loadMore() }
                                             Box(
@@ -1101,7 +1104,6 @@ fun FileBrowserScreen(
                                         }
                                     }
                                 }
-                            }
                         } else if (state.view == BrowserViewMode.List) {
                             LazyColumn(
                                 state = listState,
@@ -1321,6 +1323,11 @@ fun FileBrowserScreen(
         DirectoryPickerDialog(
             state = pickerState,
             viewModel = directoryPicker,
+            localStorageAction = if (localStorageEnabled && !localStorageAvailable) {
+                onOpenLocalDirectory
+            } else {
+                null
+            },
             onPick = { rootId, path ->
                 pendingTransfer = PendingTransfer(
                     move = transferMove,
@@ -1329,7 +1336,8 @@ fun FileBrowserScreen(
                     rootAlias = pickerState.rootAlias,
                     targets = transferTargets,
                     count = transferTargets?.size ?: state.selected.size,
-                    allowPreserveMtime = pickerState.showPreserveMtime,
+                    allowPreserveMtime = pickerState.showPreserveMtime &&
+                        !isLocalStorageRootId(rootId),
                     initialPreserveMtime = pickerState.preserveMtime,
                 )
                 transferTargets = null
@@ -1347,16 +1355,21 @@ fun FileBrowserScreen(
             onDismiss = { pendingTransfer = null },
             onConfirm = { preserveMtime ->
                 val targets = pending.targets
-                if (targets != null) {
-                    if (pending.move) {
-                        viewModel.moveEntries(targets, pending.rootId, pending.path, preserveMtime)
+                    ?: state.entries.filter { it.name in state.selected }
+                if (isLocalStorageRootId(pending.rootId)) {
+                    viewModel.copyEntriesToLocal(targets, pending.rootId, pending.path, pending.move)
+                } else if (targets.isNotEmpty()) {
+                    if (pending.targets != null) {
+                        if (pending.move) {
+                            viewModel.moveEntries(targets, pending.rootId, pending.path, preserveMtime)
+                        } else {
+                            viewModel.copyEntries(targets, pending.rootId, pending.path, preserveMtime)
+                        }
+                    } else if (pending.move) {
+                        viewModel.moveSelected(pending.rootId, pending.path, preserveMtime)
                     } else {
-                        viewModel.copyEntries(targets, pending.rootId, pending.path, preserveMtime)
+                        viewModel.copySelected(pending.rootId, pending.path, preserveMtime)
                     }
-                } else if (pending.move) {
-                    viewModel.moveSelected(pending.rootId, pending.path, preserveMtime)
-                } else {
-                    viewModel.copySelected(pending.rootId, pending.path, preserveMtime)
                 }
                 pendingTransfer = null
             },
@@ -1364,7 +1377,11 @@ fun FileBrowserScreen(
     }
     if (createSheet) {
         ModalBottomSheet(onDismissRequest = { createSheet = false }) {
-            Column(modifier = Modifier.padding(bottom = 12.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(bottom = 12.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 SheetAction(R.drawable.ic_file_folder, R.string.action_new_folder) {
                     createSheet = false
                     newFolder = true
@@ -1390,7 +1407,11 @@ fun FileBrowserScreen(
     }
     if (moreSheet) {
         ModalBottomSheet(onDismissRequest = { moreSheet = false }) {
-            Column(modifier = Modifier.padding(bottom = 12.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(bottom = 12.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 if (canDownload) {
                     SheetAction(R.string.transfer_download_action) {
                         moreSheet = false
@@ -1681,7 +1702,7 @@ fun FileBrowserScreen(
 }
 
 @Composable
-private fun SelectionBar(
+internal fun SelectionBar(
     count: Int,
     showShare: Boolean,
     showMove: Boolean,
@@ -1772,6 +1793,7 @@ internal fun SortChip(
     order: SortOrder,
     remote: Boolean,
     onSort: (FileSort) -> Unit,
+    enabled: Boolean = true,
 ) {
     var menu by remember { mutableStateOf(false) }
     Box {
@@ -1818,16 +1840,21 @@ internal fun SortChip(
 }
 
 @Composable
-private fun ThinBreadcrumb(
+internal fun ThinBreadcrumb(
     rootName: String,
     path: String,
     onNavigate: (String) -> Unit,
 ) {
     val segments = path.split('/').filter { it.isNotEmpty() }
+    val scrollState = rememberScrollState()
+    LaunchedEffect(path, scrollState.maxValue) {
+        scrollState.animateScrollTo(scrollState.maxValue)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(26.dp)
+            .heightIn(min = 26.dp)
+            .horizontalScroll(scrollState)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1872,7 +1899,7 @@ private fun ThinBreadcrumb(
 }
 
 @Composable
-private fun Breadcrumb(
+internal fun Breadcrumb(
     path: String,
     onNavigate: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -1978,6 +2005,7 @@ private fun FileCard(
     contextMenuExpanded: Boolean = false,
     onDismissContextMenu: () -> Unit = {},
     contextMenu: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val sizeUnknown = entry.isDir && entry.size <= 0
@@ -2002,73 +2030,41 @@ private fun FileCard(
     }
 
     Box(modifier = Modifier.fillMaxWidth()) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = minHeight)
-            .alpha(if (entry.hidden) 0.55f else 1f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-            )
-            .combinedClickable(
-                onClick = {
-                    if (selectOnClick && (selectionMode || selected)) onToggle() else onEntry()
-                },
-                onLongClick = { onLongPress?.invoke() ?: onToggle() },
-            )
-            .padding(start = 16.dp, top = verticalPadding, bottom = verticalPadding, end = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        FileThumb(
-            entry = entry,
-            imageLoader = imageLoader,
-            thumbnailUrl = thumbnailUrl,
+        BrowserFileRow(
+            name = entry.name,
+            details = details,
             selected = selected,
-            modifier = Modifier.size(thumbSize),
-            showCheckbox = showCheckbox,
-            onCheckboxToggle = onToggle,
-        )
-        Spacer(Modifier.size(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            FileNameText(
-                name = entry.name,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = details,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+            selectionMode = selectionMode,
+            selectOnClick = selectOnClick,
+            dimmed = entry.hidden,
+            accessLabel = access,
+            minHeight = minHeight,
+            verticalPadding = verticalPadding,
+            onEntry = onEntry,
+            onToggle = onToggle,
+            onLongPress = onLongPress,
+            trailing = trailing,
+            leading = {
+                FileThumb(
+                    entry = entry,
+                    imageLoader = imageLoader,
+                    thumbnailUrl = thumbnailUrl,
+                    selected = selected,
+                    modifier = Modifier.size(thumbSize),
+                    showCheckbox = showCheckbox,
+                    onCheckboxToggle = onToggle,
                 )
-                if (access != null) {
-                    Icon(
-                        Icons.Filled.Lock,
-                        contentDescription = access,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
+            },
+        )
+        if (contextMenu != null) {
+            DropdownMenu(
+                expanded = contextMenuExpanded,
+                onDismissRequest = onDismissContextMenu,
+                modifier = Modifier.width(228.dp),
+            ) {
+                contextMenu()
             }
         }
-    }
-    if (contextMenu != null) {
-        DropdownMenu(
-            expanded = contextMenuExpanded,
-            onDismissRequest = onDismissContextMenu,
-            modifier = Modifier.width(228.dp),
-        ) {
-            contextMenu()
-        }
-    }
     }
 }
 
@@ -2100,30 +2096,15 @@ private fun GridCard(
         Formatter.formatShortFileSize(context, entry.size) + " · " +
             relativeTimeText(entry.modified)
     }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .combinedClickable(
-                onClick = {
-                    if (selectionMode || selected) onToggle() else onEntry()
-                },
-                onLongClick = onToggle,
-            )
-            .semantics(mergeDescendants = true) {
-                contentDescription = label
-            },
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
-        } else {
-            MaterialTheme.colorScheme.surface
-        },
-        border = BorderStroke(
-            if (selected) 2.dp else 1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-        ),
-    ) {
-        Column(modifier = Modifier.padding(8.dp)) {
+    BrowserFileGridCard(
+        name = entry.name,
+        meta = meta,
+        selected = selected,
+        accessLabel = access,
+        contentDescription = label,
+        onEntry = onEntry,
+        onToggle = onToggle,
+        leading = {
             FileThumb(
                 entry = entry,
                 imageLoader = imageLoader,
@@ -2137,38 +2118,8 @@ private fun GridCard(
                 badgeSize = 28.dp,
                 showPlayBadge = true,
             )
-            Spacer(Modifier.height(8.dp))
-            FileNameText(
-                name = entry.name,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = meta,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (access != null) {
-                    Icon(
-                        Icons.Filled.Lock,
-                        contentDescription = access,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
-            }
-        }
-    }
+        },
+    )
 }
 
 @Composable
@@ -2319,17 +2270,10 @@ private fun FileDetailsDialog(
         Formatter.formatShortFileSize(context, entry.size)
     }
     val modified = absoluteTimeText(entry.modified)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = entry.name,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    BrowserDetailsDialog(
+        name = entry.name,
+        onDismiss = onDismiss,
+    ) {
                 DetailRow(stringResource(R.string.file_type), fileKindLabel(entry.kind))
                 DetailRow(stringResource(R.string.file_size), size)
                 if (entry.isDir && dirSizeState is DirSizeState.Ready) {
@@ -2400,14 +2344,7 @@ private fun FileDetailsDialog(
                         onRetry = onRetryProperties,
                     )
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.file_close))
-            }
-        },
-    )
+    }
 }
 
 @Composable
@@ -2486,20 +2423,7 @@ private fun dirSizeLabel(state: DirSizeState?): String {
 
 @Composable
 private fun DetailRow(label: String, value: String) {
-    Row(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+    BrowserDetailRow(label, value)
 }
 
 @Composable
@@ -2544,12 +2468,12 @@ private fun EmptyFolder(onAction: (() -> Unit)? = null) {
 }
 
 @Composable
-private fun SheetAction(labelRes: Int, onClick: () -> Unit) {
+internal fun SheetAction(labelRes: Int, onClick: () -> Unit) {
     SheetActionContent(iconRes = null, labelRes = labelRes, onClick = onClick)
 }
 
 @Composable
-private fun SheetAction(iconRes: Int, labelRes: Int, onClick: () -> Unit) {
+internal fun SheetAction(iconRes: Int, labelRes: Int, onClick: () -> Unit) {
     SheetActionContent(iconRes = iconRes, labelRes = labelRes, onClick = onClick)
 }
 
@@ -2596,6 +2520,7 @@ internal fun DocumentHost(
     markdownImages: MarkdownImageContext? = null,
     onOpenLink: ((filehub.android.core.model.MarkdownLinkTarget) -> Unit)? = null,
     allowTaskToggle: Boolean = allowEditing,
+    dockOutline: Boolean = false,
 ) {
     val application = LocalContext.current.applicationContext as android.app.Application
     val documentViewModel: TextEditorViewModel = viewModel(
@@ -2615,7 +2540,6 @@ internal fun DocumentHost(
         TextEditorScreen(
             viewModel = documentViewModel,
             onBack = {
-                onSaved?.invoke()
                 onClose()
             },
             startInEdit = false,
@@ -2624,6 +2548,7 @@ internal fun DocumentHost(
             markdownImages = markdownImages,
             onOpenLink = onOpenLink,
             allowTaskToggle = allowTaskToggle,
+            dockOutline = dockOutline,
         )
     }
 }

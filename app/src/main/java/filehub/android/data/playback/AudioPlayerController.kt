@@ -82,32 +82,50 @@ class AudioPlayerController(
                 ?: return@launch
             val token = sessionRepository.tokenFor(profile) ?: return@launch
             AudioPlaybackConfig.token = token
-            val items = tracks.map { track ->
-                MediaItem.Builder()
-                    .setMediaId(track.id)
-                    .setUri(track.url)
-                    .setMediaMetadata(
-                        MediaMetadata.Builder()
-                            .setTitle(track.title)
-                            .build(),
-                    )
-                    .build()
-            }
-            withController { current ->
-                current.setMediaItems(items, index, 0)
-                current.prepare()
-                current.play()
-            }
-            _state.update {
-                it.copy(
-                    title = tracks[index].title,
-                    expanded = true,
-                    hasQueue = true,
-                    error = null,
-                    currentIndex = index,
-                    count = tracks.size,
+            startQueue(tracks, index)
+        }
+    }
+
+    /**
+     * Plays local device files through the same media session as remote audio.
+     * Local content URIs (FileProvider or SAF) need no server token.
+     */
+    fun playLocalQueue(tracks: List<AudioTrack>, startIndex: Int) {
+        if (tracks.isEmpty()) return
+        clearVideoResume()
+        val index = startIndex.coerceIn(0, tracks.lastIndex)
+        scope.launch {
+            AudioPlaybackConfig.token = null
+            startQueue(tracks, index)
+        }
+    }
+
+    private fun startQueue(tracks: List<AudioTrack>, index: Int) {
+        val items = tracks.map { track ->
+            MediaItem.Builder()
+                .setMediaId(track.id)
+                .setUri(track.url)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(track.title)
+                        .build(),
                 )
-            }
+                .build()
+        }
+        withController { current ->
+            current.setMediaItems(items, index, 0)
+            current.prepare()
+            current.play()
+        }
+        _state.update {
+            it.copy(
+                title = tracks[index].title,
+                expanded = false,
+                hasQueue = true,
+                error = null,
+                currentIndex = index,
+                count = tracks.size,
+            )
         }
     }
 

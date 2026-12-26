@@ -32,6 +32,10 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import filehub.android.data.local.LocalBrowserFsFactory
+import filehub.android.data.share.ShareStorage
+import filehub.android.data.sync.LocalFolderAccess
+import filehub.android.data.sync.RemoteDirEnsurer
 import filehub.android.data.sync.MediaStreams
 
 class UploadWorker(
@@ -88,6 +92,9 @@ class UploadWorker(
         val speedStartedAt = System.currentTimeMillis()
         val speedStartBytes = item.bytesDone
         return try {
+            if (item.ensureRemoteDir) {
+                RemoteDirEnsurer(api, item.rootId).ensure(item.remoteDir)
+            }
             val transport = UploadTransportFactory.create(api)
             val result = transport.upload(
                 UploadRequest(
@@ -144,6 +151,14 @@ class UploadWorker(
                 applicationContext,
                 item.copy(status = TransferStatus.COMPLETED, bytesDone = item.size),
             )
+            if (item.ephemeral) {
+                withContext(Dispatchers.IO) {
+                    ShareStorage.deleteStagedFile(applicationContext, item.localUri)
+                }
+            }
+            if (item.moveGroupId != null) {
+                withContext(Dispatchers.IO) { cleanupMovedSource(app, store, item) }
+            }
             Result.success()
         } catch (error: CancellationException) {
             throw error
@@ -152,6 +167,31 @@ class UploadWorker(
             fail(store, id, error.toUserMessage(applicationContext), retry, error.code)
         } catch (error: Exception) {
             fail(store, id, error.toUserMessage(applicationContext), retry = false)
+        }
+    }
+
+    private suspend fun cleanupMovedSource(
+        app: FileHubApplication,
+        store: TransferStore,
+        item: TransferItem,
+    ) {
+        val groupId = item.moveGroupId ?: return
+        val group = store.all().filter { it.moveGroupId == groupId }
+        if (group.isEmpty() || group.any { it.status != TransferStatus.COMPLETED }) return
+        val key = item.moveLocalKey ?: return
+        val access = item.moveLocalAccess ?: LocalFolderAccess.FILE
+        runCatching {
+            val fs = if (access == LocalFolderAccess.SAF) {
+                LocalBrowserFsFactory.openSaf(
+                    app,
+                    app.container.settingsStore.localDirectorySafUriValue(),
+                )
+            } else {
+                LocalBrowserFsFactory.openPath()
+            }
+            if (fs != null && !fs.delete(key)) {
+                error("cannot delete moved local source")
+            }
         }
     }
 
@@ -353,7 +393,11 @@ class DownloadWorker(
                     }
                 }
                 val finalSize = if (total > 0) total else done
-                val saved = saveCompleted(item, part)
+                val saved = if (item.localTargetUri != null) {
+                    saveToLocalTarget(item, part)
+                } else {
+                    saveCompleted(item, part)
+                }
                 store.update(id) {
                     it.copy(
                         status = TransferStatus.COMPLETED,
@@ -370,6 +414,9 @@ class DownloadWorker(
                     applicationContext,
                     item.copy(status = TransferStatus.COMPLETED, bytesDone = finalSize, localFile = saved),
                 )
+                if (item.moveGroupId != null) {
+                    withContext(Dispatchers.IO) { cleanupMovedRemote(store, item) }
+                }
                 Result.success()
             }
         } catch (error: CancellationException) {
@@ -388,6 +435,69 @@ class DownloadWorker(
                 id,
                 error.message ?: applicationContext.getString(R.string.transfer_error_download_failed),
                 retry = false,
+            )
+        }
+    }
+
+    private suspend fun saveToLocalTarget(item: TransferItem, part: File): String =
+        withContext(Dispatchers.IO) {
+            val targetUri = item.localTargetUri ?: error("local target missing")
+            val parsed = Uri.parse(targetUri)
+            if (parsed.scheme == "file") {
+                val target = parsed.path?.let(::File) ?: error("invalid local target")
+                val canonical = LocalFolderAccess.resolveWithinRoot(target.path)
+                    ?: error("local target is outside shared storage")
+                val parent = canonical.parentFile ?: error("invalid local target")
+                if (!parent.isDirectory && !parent.mkdirs()) error("cannot create local directory")
+                val temp = File(parent, ".filehub-tmp-${System.nanoTime()}-${canonical.name}")
+                part.inputStream().use { input ->
+                    temp.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (canonical.exists()) {
+                    val backup = File(parent, ".filehub-old-${System.nanoTime()}-${canonical.name}")
+                    if (!canonical.renameTo(backup)) {
+                        temp.delete()
+                        error("cannot replace local file")
+                    }
+                    if (!temp.renameTo(canonical)) {
+                        backup.renameTo(canonical)
+                        temp.delete()
+                        error("cannot rename local file")
+                    }
+                    backup.delete()
+                } else if (!temp.renameTo(canonical)) {
+                    temp.delete()
+                    error("cannot rename local file")
+                }
+                if (item.mtime > 0) canonical.setLastModified(item.mtime * 1000L)
+                part.delete()
+                canonical.absolutePath
+            } else {
+                applicationContext.contentResolver
+                    .openOutputStream(parsed, "wt")
+                    ?.use { output ->
+                        part.inputStream().use { input -> input.copyTo(output) }
+                    } ?: error("cannot open local target")
+                part.delete()
+                targetUri
+            }
+        }
+
+    private suspend fun cleanupMovedRemote(store: TransferStore, item: TransferItem) {
+        val groupId = item.moveGroupId ?: return
+        val group = store.all().filter { it.moveGroupId == groupId }
+        if (group.isEmpty() || group.any { it.status != TransferStatus.COMPLETED }) return
+        val remotePath = item.moveRemotePath ?: return
+        val app = applicationContext as FileHubApplication
+        val (profile, token) = app.container.profileAndToken(item.profileId) ?: return
+        runCatching {
+            val base = app.container.sessionRepository.workingBaseUrl(profile, token)
+                ?: profile.baseUrl
+            val api = FileHubApi(base, token)
+            val preview = api.deletePreview(item.rootId, listOf(remotePath))
+            api.deleteConfirm(
+                preview.token,
+                if (preview.requiresCode) preview.confirmCode else null,
             )
         }
     }

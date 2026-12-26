@@ -1,5 +1,6 @@
 package filehub.android.data.sync
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Insert
@@ -28,6 +29,7 @@ enum class SyncPhase {
     WAITING,
     SCANNING,
     SYNCING,
+    CONTINUING,
     STOPPING,
     CANCELLING,
     STOPPED,
@@ -41,7 +43,8 @@ enum class SyncPhase {
 
     val isActive: Boolean
         get() = this == PREPARING || this == QUEUED || this == WAITING ||
-            this == SCANNING || this == SYNCING || this == STOPPING || this == CANCELLING
+            this == SCANNING || this == SYNCING || this == CONTINUING ||
+            this == STOPPING || this == CANCELLING
 
     val isTerminal: Boolean
         get() = this == STOPPED || this == CANCELLED || this == INTERRUPTED ||
@@ -57,6 +60,7 @@ enum class SyncPhase {
 enum class SyncBlockReason {
     NOT_LOGGED_IN,
     NO_PERMISSION,
+    LOCAL_PERMISSION,
     NO_LOCAL_FOLDER,
     NO_TARGET,
     TARGET_MISSING,
@@ -97,9 +101,11 @@ enum class SyncCancelReason {
     }
 }
 
-@Entity(tableName = "sync_runs", primaryKeys = ["profileId", "kind"])
-data class SyncRunEntity(    val profileId: String,
+@Entity(tableName = "sync_runs", primaryKeys = ["profileId", "kind", "taskId"])
+data class SyncRunEntity(
+    val profileId: String,
     val kind: String,
+    @ColumnInfo(defaultValue = "''") val taskId: String = "",
     val runId: String = "",
     val phase: String = SyncPhase.IDLE.name,
     val blockReason: String? = null,
@@ -147,10 +153,16 @@ data class SyncRunEntity(    val profileId: String,
     companion object {
         const val STALE_AFTER_SECONDS = 120L
 
-        fun idle(profileId: String, kind: SyncRunKind, enabled: Boolean = false): SyncRunEntity =
+        fun idle(
+            profileId: String,
+            kind: SyncRunKind,
+            enabled: Boolean = false,
+            taskId: String = "",
+        ): SyncRunEntity =
             SyncRunEntity(
                 profileId = profileId,
                 kind = kind.value,
+                taskId = taskId,
                 phase = if (enabled) SyncPhase.IDLE.name else SyncPhase.DISABLED.name,
             )
     }
@@ -158,28 +170,74 @@ data class SyncRunEntity(    val profileId: String,
 
 @Dao
 abstract class SyncRunDao {
-    @Query("SELECT * FROM sync_runs WHERE profileId = :profileId AND kind = :kind")
-    abstract fun flow(profileId: String, kind: String): Flow<SyncRunEntity?>
+    @Query(
+        "SELECT * FROM sync_runs WHERE profileId = :profileId AND kind = :kind " +
+            "AND taskId = :taskId",
+    )
+    abstract fun flow(
+        profileId: String,
+        kind: String,
+        taskId: String,
+    ): Flow<SyncRunEntity?>
 
-    @Query("SELECT * FROM sync_runs WHERE profileId = :profileId AND kind = :kind")
-    abstract suspend fun get(profileId: String, kind: String): SyncRunEntity?
+    @Query(
+        "SELECT * FROM sync_runs WHERE profileId = :profileId AND kind = :kind " +
+            "AND taskId = :taskId",
+    )
+    abstract suspend fun get(profileId: String, kind: String, taskId: String): SyncRunEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun put(run: SyncRunEntity)
 
     @Query(
         "UPDATE sync_runs SET stopRequested = :stop, cancelRequested = :cancel " +
-            "WHERE profileId = :profileId AND kind = :kind",
+            "WHERE profileId = :profileId AND kind = :kind AND taskId = :taskId",
     )
     abstract suspend fun requestStop(
         profileId: String,
         kind: String,
+        taskId: String,
         stop: Boolean,
         cancel: Boolean,
     )
 
     @Query("DELETE FROM sync_runs WHERE profileId = :profileId")
     abstract suspend fun clearForProfile(profileId: String)
+
+    @Query("DELETE FROM sync_runs WHERE taskId = :taskId")
+    abstract suspend fun clearTask(taskId: String)
+
+    /**
+     * Older builds marked a 100-file checkpoint as COMPLETED while keeping the
+     * full-run bytesTotal. Drop those inconsistent terminal rows on startup.
+     */
+    @Query(
+        "SELECT profileId FROM sync_runs WHERE kind = 'photo' " +
+            "AND phase IN ('COMPLETED', 'PARTIAL') " +
+            "AND bytesTotal > bytesDone",
+    )
+    abstract suspend fun legacyIncompletePhotoProfileIds(): List<String>
+
+    @Query(
+        "DELETE FROM sync_runs WHERE kind = 'photo' " +
+            "AND phase IN ('COMPLETED', 'PARTIAL') " +
+            "AND bytesTotal > bytesDone",
+    )
+    abstract suspend fun clearLegacyIncompletePhotoRuns()
+
+    @Query(
+        "SELECT taskId FROM sync_runs WHERE kind = 'folder' " +
+            "AND phase IN ('COMPLETED', 'PARTIAL', 'CONFLICTS_PENDING') " +
+            "AND bytesTotal > bytesDone",
+    )
+    abstract suspend fun legacyIncompleteFolderTaskIds(): List<String>
+
+    @Query(
+        "DELETE FROM sync_runs WHERE kind = 'folder' " +
+            "AND phase IN ('COMPLETED', 'PARTIAL', 'CONFLICTS_PENDING') " +
+            "AND bytesTotal > bytesDone",
+    )
+    abstract suspend fun clearLegacyIncompleteFolderRuns()
 
     /**
      * Read-modify-write that ignores workers whose run was already replaced by a newer
@@ -190,10 +248,11 @@ abstract class SyncRunDao {
     open suspend fun mutate(
         profileId: String,
         kind: String,
+        taskId: String,
         runId: String,
         block: (SyncRunEntity) -> SyncRunEntity,
     ) {
-        val current = get(profileId, kind) ?: return
+        val current = get(profileId, kind, taskId) ?: return
         if (current.runId != runId) return
         put(block(current))
     }
@@ -201,11 +260,17 @@ abstract class SyncRunDao {
 
 /** Thin facade so both sync repositories expose the same run API. */
 class SyncRunStore(private val dao: SyncRunDao) {
-    fun flow(profileId: String, kind: SyncRunKind): Flow<SyncRunEntity?> =
-        dao.flow(profileId, kind.value)
+    fun flow(
+        profileId: String,
+        kind: SyncRunKind,
+        taskId: String = "",
+    ): Flow<SyncRunEntity?> = dao.flow(profileId, kind.value, taskId)
 
-    suspend fun current(profileId: String, kind: SyncRunKind): SyncRunEntity? =
-        dao.get(profileId, kind.value)
+    suspend fun current(
+        profileId: String,
+        kind: SyncRunKind,
+        taskId: String = "",
+    ): SyncRunEntity? = dao.get(profileId, kind.value, taskId)
 
     suspend fun begin(
         profileId: String,
@@ -214,11 +279,13 @@ class SyncRunStore(private val dao: SyncRunDao) {
         phase: SyncPhase = SyncPhase.PREPARING,
         total: Int = 0,
         bytesTotal: Long = 0,
+        taskId: String = "",
     ): SyncRunEntity {
         val timestamp = SyncRunClock.now()
         val run = SyncRunEntity(
             profileId = profileId,
             kind = kind.value,
+            taskId = taskId,
             runId = "${timestamp}-${System.nanoTime()}",
             phase = phase.name,
             total = total,
@@ -255,7 +322,7 @@ class SyncRunStore(private val dao: SyncRunDao) {
         clearBlockReason: Boolean = false,
         clearCurrentItem: Boolean = false,
     ) {
-        dao.mutate(run.profileId, run.kind, run.runId) { current ->
+        dao.mutate(run.profileId, run.kind, run.taskId, run.runId) { current ->
             if (current.syncPhase.isTerminal) return@mutate current
             current.copy(
                 phase = (phase ?: current.syncPhase).name,
@@ -298,36 +365,36 @@ class SyncRunStore(private val dao: SyncRunDao) {
         run: SyncRunEntity,
         phase: SyncPhase,
         reason: SyncCancelReason? = null,
-        processed: Int = run.processed,
-        succeeded: Int = run.succeeded,
-        uploaded: Int = run.uploaded,
-        downloaded: Int = run.downloaded,
-        skipped: Int = run.skipped,
-        failed: Int = run.failed,
-        bytesDone: Long = run.bytesDone,
-        created: Int = run.created,
-        updated: Int = run.updated,
-        deleted: Int = run.deleted,
-        conflicts: Int = run.conflicts,
+        processed: Int? = null,
+        succeeded: Int? = null,
+        uploaded: Int? = null,
+        downloaded: Int? = null,
+        skipped: Int? = null,
+        failed: Int? = null,
+        bytesDone: Long? = null,
+        created: Int? = null,
+        updated: Int? = null,
+        deleted: Int? = null,
+        conflicts: Int? = null,
         blockReason: SyncBlockReason? = null,
     ) {
-        dao.mutate(run.profileId, run.kind, run.runId) { current ->
+        dao.mutate(run.profileId, run.kind, run.taskId, run.runId) { current ->
             val timestamp = SyncRunClock.now()
             current.copy(
                 phase = phase.name,
                 blockReason = blockReason?.name,
                 cancelReason = reason?.name,
-                processed = processed,
-                succeeded = succeeded,
-                uploaded = uploaded,
-                downloaded = downloaded,
-                skipped = skipped,
-                failed = failed,
-                bytesDone = bytesDone,
-                created = created,
-                updated = updated,
-                deleted = deleted,
-                conflicts = conflicts,
+                processed = processed ?: current.processed,
+                succeeded = succeeded ?: current.succeeded,
+                uploaded = uploaded ?: current.uploaded,
+                downloaded = downloaded ?: current.downloaded,
+                skipped = skipped ?: current.skipped,
+                failed = failed ?: current.failed,
+                bytesDone = bytesDone ?: current.bytesDone,
+                created = created ?: current.created,
+                updated = updated ?: current.updated,
+                deleted = deleted ?: current.deleted,
+                conflicts = conflicts ?: current.conflicts,
                 currentItem = null,
                 currentAction = null,
                 stopRequested = false,
@@ -338,11 +405,27 @@ class SyncRunStore(private val dao: SyncRunDao) {
         }
     }
 
-    suspend fun requestStop(profileId: String, kind: SyncRunKind, stop: Boolean, cancel: Boolean) {
-        dao.requestStop(profileId, kind.value, stop, cancel)
+    suspend fun requestStop(
+        profileId: String,
+        kind: SyncRunKind,
+        stop: Boolean,
+        cancel: Boolean,
+        taskId: String = "",
+    ) {
+        dao.requestStop(profileId, kind.value, taskId, stop, cancel)
     }
 
     suspend fun clear(profileId: String) = dao.clearForProfile(profileId)
+
+    suspend fun clearTask(taskId: String) = dao.clearTask(taskId)
+
+    suspend fun legacyIncompletePhotoProfileIds() = dao.legacyIncompletePhotoProfileIds()
+
+    suspend fun clearLegacyIncompletePhotoRuns() = dao.clearLegacyIncompletePhotoRuns()
+
+    suspend fun legacyIncompleteFolderTaskIds() = dao.legacyIncompleteFolderTaskIds()
+
+    suspend fun clearLegacyIncompleteFolderRuns() = dao.clearLegacyIncompleteFolderRuns()
 }
 
 internal object SyncRunClock {

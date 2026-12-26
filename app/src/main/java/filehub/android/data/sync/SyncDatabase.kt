@@ -67,13 +67,17 @@ data class PhotoSyncEntryEntity(
 
 @Entity(tableName = "folder_sync_config")
 data class FolderSyncConfigEntity(
-    @PrimaryKey val profileId: String,
+    @PrimaryKey val id: String,
+    val profileId: String,
+    @ColumnInfo(defaultValue = "''") val name: String = "",
+    @ColumnInfo(defaultValue = "0") val createdAt: Long = 0,
     val enabled: Boolean = false,
     val serverName: String = "",
     val rootId: Long = 0,
     val rootAlias: String = "",
     val remotePath: String = "",
     val localTreeUri: String = "",
+    @ColumnInfo(defaultValue = "'saf'") val localAccess: String = LocalFolderAccess.SAF,
     val localName: String = "",
     val mode: String = "upload",
     val deleteSync: Boolean = false,
@@ -87,8 +91,9 @@ data class FolderSyncConfigEntity(
     @ColumnInfo(defaultValue = "0") val lastFullScanAt: Long = 0,
 )
 
-@Entity(tableName = "folder_sync_entries", primaryKeys = ["profileId", "relativePath"])
+@Entity(tableName = "folder_sync_entries", primaryKeys = ["taskId", "relativePath"])
 data class FolderSyncEntryEntity(
+    val taskId: String,
     val profileId: String,
     val relativePath: String,
     val localUri: String = "",
@@ -192,50 +197,65 @@ interface DirectoryCacheDao {
 
 @Dao
 interface FolderSyncDao {
-    @Query("SELECT * FROM folder_sync_config WHERE profileId = :profileId")
-    fun configFlow(profileId: String): Flow<FolderSyncConfigEntity?>
+    @Query(
+        "SELECT * FROM folder_sync_config WHERE profileId = :profileId " +
+            "ORDER BY createdAt ASC, name COLLATE NOCASE ASC",
+    )
+    fun tasksFlow(profileId: String): Flow<List<FolderSyncConfigEntity>>
 
-    @Query("SELECT * FROM folder_sync_config WHERE profileId = :profileId")
-    suspend fun config(profileId: String): FolderSyncConfigEntity?
+    @Query(
+        "SELECT * FROM folder_sync_config WHERE profileId = :profileId " +
+            "ORDER BY createdAt ASC, name COLLATE NOCASE ASC",
+    )
+    suspend fun tasks(profileId: String): List<FolderSyncConfigEntity>
 
     @Query("SELECT * FROM folder_sync_config")
-    suspend fun configs(): List<FolderSyncConfigEntity>
+    suspend fun allTasks(): List<FolderSyncConfigEntity>
+
+    @Query("SELECT * FROM folder_sync_config WHERE id = :taskId")
+    fun taskFlow(taskId: String): Flow<FolderSyncConfigEntity?>
+
+    @Query("SELECT * FROM folder_sync_config WHERE id = :taskId")
+    suspend fun task(taskId: String): FolderSyncConfigEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun saveConfig(config: FolderSyncConfigEntity)
+    suspend fun saveTask(config: FolderSyncConfigEntity)
+
+    @Query("DELETE FROM folder_sync_config WHERE id = :taskId")
+    suspend fun deleteTask(taskId: String)
+
+    @Query("UPDATE folder_sync_config SET lastResult = NULL, lastError = NULL WHERE id = :taskId")
+    suspend fun clearOutcome(taskId: String)
 
     @Query(
         "UPDATE folder_sync_config SET lastRunAt = :lastRunAt, lastResult = :lastResult, " +
-            "lastError = :lastError, pendingCount = :pendingCount WHERE profileId = :profileId",
+            "lastError = :lastError, pendingCount = :pendingCount WHERE id = :taskId",
     )
     suspend fun updateOutcome(
-        profileId: String,
+        taskId: String,
         lastRunAt: Long?,
         lastResult: String?,
         lastError: String?,
         pendingCount: Int,
     )
 
-    @Query("UPDATE folder_sync_config SET enabled = :enabled WHERE profileId = :profileId")
-    suspend fun setEnabled(profileId: String, enabled: Boolean)
+    @Query("UPDATE folder_sync_config SET enabled = :enabled WHERE id = :taskId")
+    suspend fun setEnabled(taskId: String, enabled: Boolean)
 
     @Query(
         "UPDATE folder_sync_config SET lastFullScanAt = :lastFullScanAt " +
-            "WHERE profileId = :profileId",
+            "WHERE id = :taskId",
     )
-    suspend fun updateLastFullScan(profileId: String, lastFullScanAt: Long)
+    suspend fun updateLastFullScan(taskId: String, lastFullScanAt: Long)
 
-    @Query("DELETE FROM folder_sync_config WHERE profileId = :profileId")
-    suspend fun clearConfig(profileId: String)
-
-    @Query("SELECT * FROM folder_sync_entries WHERE profileId = :profileId")
-    suspend fun entries(profileId: String): List<FolderSyncEntryEntity>
+    @Query("SELECT * FROM folder_sync_entries WHERE taskId = :taskId")
+    suspend fun entries(taskId: String): List<FolderSyncEntryEntity>
 
     @Query(
-        "SELECT * FROM folder_sync_entries WHERE profileId = :profileId " +
+        "SELECT * FROM folder_sync_entries WHERE taskId = :taskId " +
             "AND relativePath = :relativePath",
     )
-    suspend fun entry(profileId: String, relativePath: String): FolderSyncEntryEntity?
+    suspend fun entry(taskId: String, relativePath: String): FolderSyncEntryEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveEntry(entry: FolderSyncEntryEntity)
@@ -248,10 +268,10 @@ interface FolderSyncDao {
             "baseRemoteMtime = :baseRemoteMtime, hasBase = :hasBase, status = :status, " +
             "uploadId = :uploadId, bytesDone = :bytesDone, error = :error, " +
             "conflict = :conflict, updatedAt = :updatedAt " +
-            "WHERE profileId = :profileId AND relativePath = :relativePath",
+            "WHERE taskId = :taskId AND relativePath = :relativePath",
     )
     suspend fun updateEntry(
-        profileId: String,
+        taskId: String,
         relativePath: String,
         localUri: String,
         localSize: Long,
@@ -275,10 +295,10 @@ interface FolderSyncDao {
     @Query(
         "UPDATE folder_sync_entries SET sha256 = :sha256, hashSize = :hashSize, " +
             "hashMtime = :hashMtime, hashVersion = :hashVersion " +
-            "WHERE profileId = :profileId AND relativePath = :relativePath",
+            "WHERE taskId = :taskId AND relativePath = :relativePath",
     )
     suspend fun updateHash(
-        profileId: String,
+        taskId: String,
         relativePath: String,
         sha256: String,
         hashSize: Long,
@@ -286,17 +306,17 @@ interface FolderSyncDao {
         hashVersion: Int,
     )
 
-    @Query("DELETE FROM folder_sync_entries WHERE profileId = :profileId AND relativePath = :relativePath")
-    suspend fun deleteEntry(profileId: String, relativePath: String)
+    @Query("DELETE FROM folder_sync_entries WHERE taskId = :taskId AND relativePath = :relativePath")
+    suspend fun deleteEntry(taskId: String, relativePath: String)
 
-    @Query("DELETE FROM folder_sync_entries WHERE profileId = :profileId")
-    suspend fun clearEntries(profileId: String)
+    @Query("DELETE FROM folder_sync_entries WHERE taskId = :taskId")
+    suspend fun clearEntries(taskId: String)
 
-    @Query("SELECT COUNT(*) FROM folder_sync_entries WHERE profileId = :profileId AND status = 'conflict'")
-    suspend fun conflictCount(profileId: String): Int
+    @Query("SELECT COUNT(*) FROM folder_sync_entries WHERE taskId = :taskId AND status = 'conflict'")
+    suspend fun conflictCount(taskId: String): Int
 
-    @Query("SELECT COUNT(*) FROM folder_sync_entries WHERE profileId = :profileId AND status NOT IN ('synced')")
-    suspend fun pendingCount(profileId: String): Int
+    @Query("SELECT COUNT(*) FROM folder_sync_entries WHERE taskId = :taskId AND status NOT IN ('synced')")
+    suspend fun pendingCount(taskId: String): Int
 }
 
 @Dao
@@ -330,6 +350,9 @@ interface PhotoSyncDao {
 
     @Query("DELETE FROM photo_sync_config WHERE profileId = :profileId")
     suspend fun clearConfig(profileId: String)
+
+    @Query("UPDATE photo_sync_config SET lastResult = NULL, lastError = NULL WHERE profileId = :profileId")
+    suspend fun clearOutcome(profileId: String)
 
     @Query("SELECT * FROM photo_sync_entries WHERE profileId = :profileId")
     suspend fun entries(profileId: String): List<PhotoSyncEntryEntity>
@@ -385,6 +408,7 @@ data class SyncLogEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val profileId: String,
     val kind: String,
+    @ColumnInfo(defaultValue = "''") val taskId: String = "",
     val timestamp: Long,
     val level: String,
     val message: String,
@@ -394,22 +418,34 @@ data class SyncLogEntity(
 interface SyncLogDao {
     @Query(
         "SELECT * FROM sync_log WHERE profileId = :profileId AND kind = :kind " +
-            "ORDER BY id DESC LIMIT :limit",
+            "AND taskId = :taskId ORDER BY id DESC LIMIT :limit",
     )
-    fun flow(profileId: String, kind: String, limit: Int): Flow<List<SyncLogEntity>>
+    fun flow(
+        profileId: String,
+        kind: String,
+        taskId: String,
+        limit: Int,
+    ): Flow<List<SyncLogEntity>>
 
     @Insert
     suspend fun insert(entry: SyncLogEntity)
 
     @Query(
-        "DELETE FROM sync_log WHERE profileId = :profileId AND kind = :kind AND id NOT IN " +
+        "DELETE FROM sync_log WHERE profileId = :profileId AND kind = :kind " +
+            "AND taskId = :taskId AND id NOT IN " +
             "(SELECT id FROM sync_log WHERE profileId = :profileId AND kind = :kind " +
-            "ORDER BY id DESC LIMIT :keep)",
+            "AND taskId = :taskId ORDER BY id DESC LIMIT :keep)",
     )
-    suspend fun prune(profileId: String, kind: String, keep: Int)
+    suspend fun prune(profileId: String, kind: String, taskId: String, keep: Int)
 
-    @Query("DELETE FROM sync_log WHERE profileId = :profileId AND kind = :kind")
-    suspend fun clear(profileId: String, kind: String)
+    @Query(
+        "DELETE FROM sync_log WHERE profileId = :profileId AND kind = :kind " +
+            "AND taskId = :taskId",
+    )
+    suspend fun clear(profileId: String, kind: String, taskId: String)
+
+    @Query("DELETE FROM sync_log WHERE taskId = :taskId")
+    suspend fun clearTask(taskId: String)
 
     @Query("DELETE FROM sync_log WHERE profileId = :profileId")
     suspend fun clearProfile(profileId: String)
@@ -426,7 +462,7 @@ interface SyncLogDao {
         SyncRunEntity::class,
         SyncLogEntity::class,
     ],
-    version = 15,
+    version = 17,
     exportSchema = false,
 )
 abstract class SyncDatabase : RoomDatabase() {
@@ -438,6 +474,196 @@ abstract class SyncDatabase : RoomDatabase() {
     abstract fun syncLogDao(): SyncLogDao
 
     companion object {
+        /** Turns the single per-profile folder sync config into a task-id keyed model. */
+        val MIGRATION_16_17: Migration = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE `folder_sync_config_new` (
+                        `id` TEXT NOT NULL,
+                        `profileId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL DEFAULT '',
+                        `createdAt` INTEGER NOT NULL DEFAULT 0,
+                        `enabled` INTEGER NOT NULL,
+                        `serverName` TEXT NOT NULL,
+                        `rootId` INTEGER NOT NULL,
+                        `rootAlias` TEXT NOT NULL,
+                        `remotePath` TEXT NOT NULL,
+                        `localTreeUri` TEXT NOT NULL,
+                        `localAccess` TEXT NOT NULL DEFAULT 'saf',
+                        `localName` TEXT NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `deleteSync` INTEGER NOT NULL,
+                        `wifiOnly` INTEGER NOT NULL,
+                        `chargingOnly` INTEGER NOT NULL,
+                        `schedule` TEXT NOT NULL,
+                        `lastRunAt` INTEGER,
+                        `lastResult` TEXT,
+                        `lastError` TEXT,
+                        `pendingCount` INTEGER NOT NULL,
+                        `lastFullScanAt` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `folder_sync_config_new` (
+                        `id`, `profileId`, `name`, `createdAt`, `enabled`, `serverName`,
+                        `rootId`, `rootAlias`, `remotePath`, `localTreeUri`, `localAccess`,
+                        `localName`, `mode`, `deleteSync`, `wifiOnly`, `chargingOnly`,
+                        `schedule`, `lastRunAt`, `lastResult`, `lastError`, `pendingCount`,
+                        `lastFullScanAt`
+                    )
+                    SELECT
+                        'legacy-' || `profileId`, `profileId`,
+                        CASE
+                            WHEN `localName` <> '' THEN `localName`
+                            WHEN `remotePath` <> '' THEN `remotePath`
+                            ELSE 'Folder sync'
+                        END,
+                        0, `enabled`, `serverName`, `rootId`, `rootAlias`, `remotePath`,
+                        `localTreeUri`, `localAccess`, `localName`, `mode`, `deleteSync`,
+                        `wifiOnly`, `chargingOnly`, `schedule`, `lastRunAt`, `lastResult`,
+                        `lastError`, `pendingCount`, `lastFullScanAt`
+                    FROM `folder_sync_config`
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE `folder_sync_config`")
+                db.execSQL("ALTER TABLE `folder_sync_config_new` RENAME TO `folder_sync_config`")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE `folder_sync_entries_new` (
+                        `taskId` TEXT NOT NULL,
+                        `profileId` TEXT NOT NULL,
+                        `relativePath` TEXT NOT NULL,
+                        `localUri` TEXT NOT NULL,
+                        `localSize` INTEGER NOT NULL,
+                        `localMtime` INTEGER NOT NULL,
+                        `remotePath` TEXT NOT NULL,
+                        `remoteSize` INTEGER NOT NULL,
+                        `remoteMtime` INTEGER NOT NULL,
+                        `baseLocalSize` INTEGER NOT NULL,
+                        `baseLocalMtime` INTEGER NOT NULL,
+                        `baseRemoteSize` INTEGER NOT NULL,
+                        `baseRemoteMtime` INTEGER NOT NULL,
+                        `hasBase` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `uploadId` TEXT,
+                        `bytesDone` INTEGER NOT NULL,
+                        `error` TEXT,
+                        `conflict` TEXT,
+                        `updatedAt` INTEGER NOT NULL,
+                        `sha256` TEXT,
+                        `hashSize` INTEGER NOT NULL DEFAULT 0,
+                        `hashMtime` INTEGER NOT NULL DEFAULT 0,
+                        `hashVersion` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`taskId`, `relativePath`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `folder_sync_entries_new` (
+                        `taskId`, `profileId`, `relativePath`, `localUri`, `localSize`,
+                        `localMtime`, `remotePath`, `remoteSize`, `remoteMtime`,
+                        `baseLocalSize`, `baseLocalMtime`, `baseRemoteSize`, `baseRemoteMtime`,
+                        `hasBase`, `status`, `uploadId`, `bytesDone`, `error`, `conflict`,
+                        `updatedAt`, `sha256`, `hashSize`, `hashMtime`, `hashVersion`
+                    )
+                    SELECT
+                        'legacy-' || `profileId`, `profileId`, `relativePath`, `localUri`,
+                        `localSize`, `localMtime`, `remotePath`, `remoteSize`, `remoteMtime`,
+                        `baseLocalSize`, `baseLocalMtime`, `baseRemoteSize`, `baseRemoteMtime`,
+                        `hasBase`, `status`, `uploadId`, `bytesDone`, `error`, `conflict`,
+                        `updatedAt`, `sha256`, `hashSize`, `hashMtime`, `hashVersion`
+                    FROM `folder_sync_entries`
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE `folder_sync_entries`")
+                db.execSQL("ALTER TABLE `folder_sync_entries_new` RENAME TO `folder_sync_entries`")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE `sync_runs_new` (
+                        `profileId` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `taskId` TEXT NOT NULL DEFAULT '',
+                        `runId` TEXT NOT NULL,
+                        `phase` TEXT NOT NULL,
+                        `blockReason` TEXT,
+                        `cancelReason` TEXT,
+                        `total` INTEGER NOT NULL,
+                        `processed` INTEGER NOT NULL,
+                        `succeeded` INTEGER NOT NULL,
+                        `uploaded` INTEGER NOT NULL,
+                        `downloaded` INTEGER NOT NULL,
+                        `skipped` INTEGER NOT NULL,
+                        `failed` INTEGER NOT NULL,
+                        `bytesTotal` INTEGER NOT NULL,
+                        `bytesDone` INTEGER NOT NULL,
+                        `currentItem` TEXT,
+                        `currentAction` TEXT,
+                        `direction` TEXT,
+                        `created` INTEGER NOT NULL,
+                        `updated` INTEGER NOT NULL,
+                        `deleted` INTEGER NOT NULL,
+                        `conflicts` INTEGER NOT NULL,
+                        `trigger` TEXT,
+                        `startedAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `heartbeatAt` INTEGER NOT NULL,
+                        `stopRequested` INTEGER NOT NULL,
+                        `cancelRequested` INTEGER NOT NULL,
+                        PRIMARY KEY(`profileId`, `kind`, `taskId`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `sync_runs_new` (
+                        `profileId`, `kind`, `taskId`, `runId`, `phase`, `blockReason`,
+                        `cancelReason`, `total`, `processed`, `succeeded`, `uploaded`,
+                        `downloaded`, `skipped`, `failed`, `bytesTotal`, `bytesDone`,
+                        `currentItem`, `currentAction`, `direction`, `created`, `updated`,
+                        `deleted`, `conflicts`, `trigger`, `startedAt`, `updatedAt`,
+                        `heartbeatAt`, `stopRequested`, `cancelRequested`
+                    )
+                    SELECT
+                        `profileId`, `kind`,
+                        CASE WHEN `kind` = 'folder' THEN 'legacy-' || `profileId` ELSE '' END,
+                        `runId`, `phase`, `blockReason`, `cancelReason`, `total`, `processed`,
+                        `succeeded`, `uploaded`, `downloaded`, `skipped`, `failed`,
+                        `bytesTotal`, `bytesDone`, `currentItem`, `currentAction`, `direction`,
+                        `created`, `updated`, `deleted`, `conflicts`, `trigger`, `startedAt`,
+                        `updatedAt`, `heartbeatAt`, `stopRequested`, `cancelRequested`
+                    FROM `sync_runs`
+                    """.trimIndent(),
+                )
+                db.execSQL("DROP TABLE `sync_runs`")
+                db.execSQL("ALTER TABLE `sync_runs_new` RENAME TO `sync_runs`")
+
+                db.execSQL(
+                    "ALTER TABLE `sync_log` ADD COLUMN `taskId` TEXT NOT NULL DEFAULT ''",
+                )
+                db.execSQL(
+                    "UPDATE `sync_log` SET `taskId` = 'legacy-' || `profileId` " +
+                        "WHERE `kind` = 'folder'",
+                )
+            }
+        }
+
+        /** Records whether a folder sync pair uses SAF or direct shared-storage access. */
+        val MIGRATION_15_16: Migration = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE folder_sync_config ADD COLUMN localAccess " +
+                        "TEXT NOT NULL DEFAULT 'saf'",
+                )
+            }
+        }
+
         /** Tracks weekly full content verification for folder sync. */
         val MIGRATION_14_15: Migration = object : Migration(14, 15) {
             override fun migrate(db: SupportSQLiteDatabase) {

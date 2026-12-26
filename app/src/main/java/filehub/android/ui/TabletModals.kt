@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -70,6 +71,10 @@ fun MyAccountModal(
     onLanguageChange: (String) -> Unit,
     appLockEnabled: Boolean? = null,
     onAppLockChange: (Boolean) -> Unit = {},
+    showHidden: Boolean = false,
+    onShowHiddenChange: (Boolean) -> Unit = {},
+    localDirectoryEnabled: Boolean = false,
+    onLocalDirectoryChange: (Boolean) -> Unit = {},
     onClose: () -> Unit,
     onLogout: () -> Unit,
     onRefresh: () -> Unit,
@@ -92,7 +97,8 @@ fun MyAccountModal(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(top = 56.dp, end = 12.dp),
+                .padding(top = 56.dp, end = 12.dp)
+                .navigationBarsPadding(),
             contentAlignment = Alignment.TopEnd,
         ) {
         Surface(
@@ -139,6 +145,10 @@ fun MyAccountModal(
                 onLanguageChange = onLanguageChange,
                 appLockEnabled = appLockEnabled,
                 onAppLockChange = onAppLockChange,
+                showHidden = showHidden,
+                onShowHiddenChange = onShowHiddenChange,
+                localDirectoryEnabled = localDirectoryEnabled,
+                onLocalDirectoryChange = onLocalDirectoryChange,
                 onOpenDrawer = null,
                 onClose = onClose,
                 showQuota = false,
@@ -177,7 +187,8 @@ fun TabletServerPickerModal(
             modifier = Modifier
                 .widthIn(max = 760.dp)
                 .fillMaxWidth()
-                .fillMaxHeight(0.8f),
+                .fillMaxHeight(0.8f)
+                .navigationBarsPadding(),
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.background,
             tonalElevation = 6.dp,
@@ -308,19 +319,6 @@ internal fun HideDialogStatusBar() {
             WindowCompat.getInsetsController(window, view)
         }
         controller?.hide(WindowInsetsCompat.Type.statusBars())
-        onDispose {
-            val activity = view.context.findHostActivity()
-            val hostWindow = activity?.window
-            if (hostWindow != null) {
-                WindowCompat.getInsetsController(hostWindow, hostWindow.decorView)
-                    .hide(WindowInsetsCompat.Type.statusBars())
-            }
-        }
+        onDispose { }
     }
-}
-
-private tailrec fun android.content.Context.findHostActivity(): android.app.Activity? = when (this) {
-    is android.app.Activity -> this
-    is android.content.ContextWrapper -> baseContext.findHostActivity()
-    else -> null
 }

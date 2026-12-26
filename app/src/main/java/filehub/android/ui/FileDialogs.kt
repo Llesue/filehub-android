@@ -1562,8 +1562,10 @@ internal fun MarkdownPreview(
     linkColor: Color,
     modifier: Modifier = Modifier,
     images: MarkdownImageContext? = null,
+    localMarkdown: LocalMarkdownContext? = null,
     onMarkdownChange: ((String) -> Unit)? = null,
     onOpenLink: ((MarkdownLinkTarget) -> Unit)? = null,
+    onOpenLocalLink: ((String) -> Unit)? = null,
     outlineController: MarkdownOutlineController? = null,
     onActiveHeadingChange: ((Int) -> Unit)? = null,
 ) {
@@ -1589,6 +1591,7 @@ internal fun MarkdownPreview(
             ?: android.graphics.Typeface.MONOSPACE
     }
     val currentOnOpenLink = androidx.compose.runtime.rememberUpdatedState(onOpenLink)
+    val currentOnOpenLocalLink = androidx.compose.runtime.rememberUpdatedState(onOpenLocalLink)
     val currentOnActiveHeading = androidx.compose.runtime.rememberUpdatedState(onActiveHeadingChange)
     val defaultLinkResolver = remember { io.noties.markwon.LinkResolverDef() }
     val markdownStyle = MarkdownStyle(
@@ -1612,7 +1615,7 @@ internal fun MarkdownPreview(
         borderWidthPx = with(density) { 1.dp.roundToPx() }.coerceAtLeast(1),
         cellPaddingPx = with(density) { 8.dp.toPx() },
         minColumnWidthPx = with(density) { 96.dp.toPx() },
-        maxColumnWidthPx = with(density) { 360.dp.toPx() },
+        maxColumnWidthPx = with(density) { 220.dp.toPx() },
         scrollbarColor = scheme.onSurfaceVariant.copy(alpha = 0.55f).toArgb(),
         scrollbarTrackColor = outline.copy(alpha = 0.25f).toArgb(),
         scrollbarHeightPx = with(density) { 3.dp.toPx() },
@@ -1630,6 +1633,7 @@ internal fun MarkdownPreview(
         scheme.error,
         codeTypeface,
         images,
+        localMarkdown,
         maxImageWidth,
         markdownStyle,
         tableStyle,
@@ -1665,13 +1669,18 @@ internal fun MarkdownPreview(
 
                 override fun configureConfiguration(builder: io.noties.markwon.MarkwonConfiguration.Builder) {
                     builder.linkResolver { view, link ->
-                        val target = images?.let {
-                            resolveMarkdownLink(link, it.rootId, it.markdownPath)
-                        }
-                        if (target != null) {
-                            currentOnOpenLink.value?.invoke(target)
-                        } else if (!link.startsWith("#")) {
-                            defaultLinkResolver.resolve(view, link)
+                        val localTarget = localMarkdown?.resolveLink?.invoke(link)
+                        if (localTarget != null) {
+                            currentOnOpenLocalLink.value?.invoke(localTarget)
+                        } else {
+                            val target = images?.let {
+                                resolveMarkdownLink(link, it.rootId, it.markdownPath)
+                            }
+                            if (target != null) {
+                                currentOnOpenLink.value?.invoke(target)
+                            } else if (!link.startsWith("#")) {
+                                defaultLinkResolver.resolve(view, link)
+                            }
                         }
                     }
                 }
@@ -1683,6 +1692,10 @@ internal fun MarkdownPreview(
                 if (images != null) {
                     usePlugin(markdownImagesPlugin(images))
                     usePlugin(MarkdownImagePlugin(images, maxImageWidth))
+                }
+                if (localMarkdown != null) {
+                    usePlugin(localMarkdownImagesPlugin(localMarkdown))
+                    usePlugin(LocalMarkdownImagePlugin(localMarkdown, maxImageWidth))
                 }
             }
             .build()

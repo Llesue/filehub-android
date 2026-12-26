@@ -39,6 +39,13 @@ data class TransferItem(
     val uploadId: String? = null,
     val chunkSize: Long = 0,
     val localFile: String? = null,
+    val ephemeral: Boolean = false,
+    val ensureRemoteDir: Boolean = false,
+    val localTargetUri: String? = null,
+    val moveGroupId: String? = null,
+    val moveLocalKey: String? = null,
+    val moveLocalAccess: String? = null,
+    val moveRemotePath: String? = null,
     val createdAt: Long = System.currentTimeMillis() / 1000,
     val updatedAt: Long = System.currentTimeMillis() / 1000,
 ) {

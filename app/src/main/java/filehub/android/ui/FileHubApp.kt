@@ -1,5 +1,18 @@
 package filehub.android.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import filehub.android.data.sync.LocalFolderAccess
+import androidx.core.net.toUri
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.provider.Settings
+import android.content.Intent
+import android.Manifest
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -78,6 +91,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import java.util.UUID
 import filehub.android.FileHubApplication
 import filehub.android.R
 import filehub.android.data.ServerConnectionStatus
@@ -125,18 +139,26 @@ private fun TransferPill(
 }
 
 @Composable
-fun FileHubApp(viewModel: AppViewModel) {
+internal fun FileHubApp(
+    viewModel: AppViewModel,
+    shareUploadViewModel: ShareUploadViewModel,
+) {
     val navController = rememberNavController()
     val application = LocalContext.current.applicationContext as FileHubApplication
     val filesViewModel: FilesViewModel = viewModel(factory = FilesViewModel.factory(application))
     val searchViewModel: SearchViewModel = viewModel(factory = SearchViewModel.factory(application))
     val transferViewModel: TransferViewModel = viewModel(factory = TransferViewModel.factory(application))
     val photoSyncViewModel: PhotoSyncViewModel = viewModel(factory = PhotoSyncViewModel.factory(application))
-    val folderSyncViewModel: FolderSyncViewModel = viewModel(factory = FolderSyncViewModel.factory(application))
+    val folderSyncListViewModel: FolderSyncListViewModel = viewModel(
+        factory = FolderSyncListViewModel.factory(application),
+    )
     val directoryPickerViewModel: DirectoryPickerViewModel = viewModel(
         factory = DirectoryPickerViewModel.factory(application),
     )
     val shareViewModel: ShareViewModel = viewModel(factory = ShareViewModel.factory(application))
+    val localFilesViewModel: LocalFilesViewModel = viewModel(
+        factory = LocalFilesViewModel.factory(application),
+    )
     val audioController = remember { application.container.audioPlayerController }
     val audioState by audioController.state.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(MainTab.Servers) }
@@ -144,18 +166,69 @@ fun FileHubApp(viewModel: AppViewModel) {
     var serverModal by remember { mutableStateOf(false) }
     val session by viewModel.session.collectAsStateWithLifecycle()
     val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
-    val appUnlocked by viewModel.appUnlocked.collectAsStateWithLifecycle()
-    val browserState by filesViewModel.state.collectAsStateWithLifecycle()
-    val connection by viewModel.connection.collectAsStateWithLifecycle()
-    val usage by viewModel.usage.collectAsStateWithLifecycle()
-    val serverVersion by viewModel.serverVersion.collectAsStateWithLifecycle()
-    val clientUpdate by viewModel.clientUpdate.collectAsStateWithLifecycle()
+    val localDirectoryEnabled by viewModel.localDirectoryEnabled.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var localAccessPrompt by remember { mutableStateOf(false) }
+    var localRootActive by rememberSaveable { mutableStateOf(false) }
     val configuration = LocalConfiguration.current
     val shellMode = shellModeFor(
         configuration.screenWidthDp,
         configuration.screenHeightDp,
         configuration.smallestScreenWidthDp,
     )
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = currentBackStackEntry?.destination?.route
+    fun enterLocalDirectory() {
+        if (shellMode == ShellMode.Compact) {
+            navController.navigate("localFiles") { launchSingleTop = true }
+        } else {
+            localRootActive = true
+        }
+    }
+    val localPermissionDeniedText = stringResource(R.string.local_directory_permission_denied)
+    val localSettingsFailedText = stringResource(R.string.folder_sync_file_access_settings_failed)
+    val localSafLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }
+            coroutineScope.launch {
+                application.container.settingsStore.setLocalDirectorySafUri(uri.toString())
+                enterLocalDirectory()
+            }
+        }
+    }
+    val localAllFilesLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) {
+        if (LocalFolderAccess.hasFileAccess(context)) {
+            enterLocalDirectory()
+        } else {
+            Toast.makeText(context, localPermissionDeniedText, Toast.LENGTH_SHORT).show()
+        }
+    }
+    val localLegacyLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        if (LocalFolderAccess.hasFileAccess(context)) {
+            enterLocalDirectory()
+        } else {
+            Toast.makeText(context, localPermissionDeniedText, Toast.LENGTH_SHORT).show()
+        }
+    }
+    val appUnlocked by viewModel.appUnlocked.collectAsStateWithLifecycle()
+    val browserState by filesViewModel.state.collectAsStateWithLifecycle()
+    val shareUploadState by shareUploadViewModel.state.collectAsStateWithLifecycle()
+    val connection by viewModel.connection.collectAsStateWithLifecycle()
+    val usage by viewModel.usage.collectAsStateWithLifecycle()
+    val serverVersion by viewModel.serverVersion.collectAsStateWithLifecycle()
+    val clientUpdate by viewModel.clientUpdate.collectAsStateWithLifecycle()
     val notificationDestination by NotificationNavigator.destination.collectAsStateWithLifecycle()
     val appImageLoader by viewModel.imageLoader.collectAsStateWithLifecycle()
     val theme by viewModel.theme.collectAsStateWithLifecycle()
@@ -163,6 +236,19 @@ fun FileHubApp(viewModel: AppViewModel) {
         AppCompatDelegate.getApplicationLocales().isEmpty -> "system"
         AppCompatDelegate.getApplicationLocales().toLanguageTags().startsWith("zh") -> "zh"
         else -> "en"
+    }
+    val onShowHiddenChange: (Boolean) -> Unit = { enabled ->
+        viewModel.setShowHidden(enabled) { ok ->
+            if (ok) {
+                filesViewModel.refresh()
+            } else {
+                Toast.makeText(
+                    application,
+                    R.string.operation_error,
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
     }
     val onLanguageChange: (String) -> Unit = { value ->
         AppCompatDelegate.setApplicationLocales(
@@ -278,6 +364,45 @@ fun FileHubApp(viewModel: AppViewModel) {
         }
     }
 
+    fun openLocalDirectory() {
+        when {
+            !LocalFolderAccess.canUseFileAccess() -> {
+                coroutineScope.launch {
+                    val saved = application.container.settingsStore.localDirectorySafUriValue()
+                    val granted = saved.isNotBlank() && runCatching {
+                        val parsed = saved.toUri()
+                        context.contentResolver.persistedUriPermissions.any {
+                            it.uri == parsed && it.isReadPermission && it.isWritePermission
+                        }
+                    }.getOrDefault(false)
+                    if (granted) {
+                        enterLocalDirectory()
+                    } else {
+                        localSafLauncher.launch(null)
+                    }
+                }
+            }
+            LocalFolderAccess.hasFileAccess(context) -> enterLocalDirectory()
+            LocalFolderAccess.needsRuntimeStoragePermission() -> localLegacyLauncher.launch(
+                arrayOf(
+                    Manifest.permission.READ_EXTERNAL_STORAGE,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                ),
+            )
+            else -> localAccessPrompt = true
+        }
+    }
+
+    LaunchedEffect(shellMode, currentRoute) {
+        if (shellMode != ShellMode.Compact && currentRoute == "localFiles") {
+            navController.popBackStack()
+            localRootActive = true
+        } else if (shellMode == ShellMode.Compact && localRootActive) {
+            localRootActive = false
+            navController.navigate("localFiles") { launchSingleTop = true }
+        }
+    }
+
     when {
         appLockEnabled == null -> {
             AppLockLoading()
@@ -287,6 +412,68 @@ fun FileHubApp(viewModel: AppViewModel) {
             AppLockScreen(onUnlocked = { viewModel.setAppUnlocked(true) })
             return
         }
+    }
+
+    if (shareUploadState.batch != null) {
+        ShareUploadScreen(
+            viewModel = shareUploadViewModel,
+            session = session,
+            directoryPicker = directoryPickerViewModel,
+            browserRootId = browserState.root?.id,
+            browserPath = browserState.path,
+            onRefreshRoots = viewModel::refreshRoots,
+            onUploaded = { count ->
+                Toast.makeText(
+                    application,
+                    application.resources.getQuantityString(
+                        R.plurals.share_upload_queued,
+                        count,
+                        count,
+                    ),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            },
+        )
+        return
+    }
+
+    if (localAccessPrompt) {
+        AlertDialog(
+            onDismissRequest = { localAccessPrompt = false },
+            title = { Text(stringResource(R.string.local_directory_authorize_title)) },
+            text = { Text(stringResource(R.string.local_directory_authorize_body)) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        localAccessPrompt = false
+                        val appSettings = Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            "package:${context.packageName}".toUri(),
+                        )
+                        val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                        val launched = runCatching {
+                            localAllFilesLauncher.launch(appSettings)
+                        }.isSuccess || runCatching {
+                            localAllFilesLauncher.launch(fallback)
+                        }.isSuccess
+                        if (!launched) {
+                            Toast.makeText(
+                                context,
+                                localSettingsFailedText,
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                ) {
+                    Text(stringResource(R.string.folder_sync_file_access_continue))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { localAccessPrompt = false }) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+            },
+        )
     }
 
     NavHost(
@@ -364,6 +551,12 @@ fun FileHubApp(viewModel: AppViewModel) {
                             viewModel.setTheme(if (theme == "light") "dark" else "light")
                         },
                         imageLoader = appImageLoader,
+                        localDirectoryEnabled = localDirectoryEnabled,
+                        onOpenLocalDirectory = ::openLocalDirectory,
+                        localFilesViewModel = localFilesViewModel,
+                        localRootActive = localRootActive,
+                        onLocalRootActiveChange = { localRootActive = it },
+                        audioController = audioController,
                     )
                     MainTab.My -> MyScreen(
                         state = session,
@@ -385,19 +578,9 @@ fun FileHubApp(viewModel: AppViewModel) {
                         language = language,
                         onLanguageChange = onLanguageChange,
                         showHidden = session.showHidden,
-                        onShowHiddenChange = { enabled ->
-                            viewModel.setShowHidden(enabled) { ok ->
-                                if (ok) {
-                                    filesViewModel.refresh()
-                                } else {
-                                    Toast.makeText(
-                                        application,
-                                        R.string.operation_error,
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                            }
-                        },
+                        localDirectoryEnabled = localDirectoryEnabled,
+                        onLocalDirectoryChange = viewModel::setLocalDirectoryEnabled,
+                        onShowHiddenChange = onShowHiddenChange,
                         appLockEnabled = appLockEnabled,
                         onAppLockChange = viewModel::setAppLockEnabled,
                         onOpenDrawer = drawerAction,
@@ -410,9 +593,9 @@ fun FileHubApp(viewModel: AppViewModel) {
                 }
             }
             val bottomBars: @Composable () -> Unit = {
-                if (!documentOpen) {
+                if (!documentOpen || shellMode == ShellMode.Wide) {
                     Column(
-                        modifier = if (shellMode == ShellMode.Wide) {
+                        modifier = if (shellMode != ShellMode.Compact) {
                             Modifier.navigationBarsPadding()
                         } else {
                             Modifier
@@ -509,6 +692,10 @@ fun FileHubApp(viewModel: AppViewModel) {
                         onLanguageChange = onLanguageChange,
                         appLockEnabled = appLockEnabled,
                         onAppLockChange = viewModel::setAppLockEnabled,
+                        showHidden = session.showHidden,
+                        onShowHiddenChange = onShowHiddenChange,
+                        localDirectoryEnabled = localDirectoryEnabled,
+                        onLocalDirectoryChange = viewModel::setLocalDirectoryEnabled,
                         onClose = { myModal = false },
                         onLogout = viewModel::logout,
                         onRefresh = viewModel::refreshRoots,
@@ -570,7 +757,17 @@ fun FileHubApp(viewModel: AppViewModel) {
                         } else {
                             val parent = result.path.substringBeforeLast('/', "")
                             filesViewModel.open(active, root, parent)
-                            filesViewModel.showPreview(result.toEntry(), pinImages = true)
+                            val target = result.toEntry()
+                            when (target.kind) {
+                                filehub.android.core.model.FileKind.Audio -> {
+                                    filesViewModel.requestAudioPlay(target)
+                                }
+                                filehub.android.core.model.FileKind.Video -> {
+                                    audioController.pauseForVideo()
+                                    filesViewModel.showPreview(target, pinImages = true)
+                                }
+                                else -> filesViewModel.showPreview(target, pinImages = true)
+                            }
                         }
                         tab = MainTab.Browse
                     }
@@ -602,18 +799,59 @@ fun FileHubApp(viewModel: AppViewModel) {
                 )
             }
         }
+        composable("localFiles") {
+            LocalFilesScreen(
+                viewModel = localFilesViewModel,
+                session = session,
+                directoryPicker = directoryPickerViewModel,
+                audioController = audioController,
+                onPauseAudio = audioController::pauseForVideo,
+                onResumeAudio = audioController::resumeAfterVideo,
+                onRequestLocalPermission = ::openLocalDirectory,
+                onBack = { navController.popBackStack() },
+            )
+        }
         composable("folderSync") {
+            FolderSyncListScreen(
+                viewModel = folderSyncListViewModel,
+                session = session,
+                onBack = { navController.popBackStack() },
+                onOpenTask = { taskId ->
+                    navController.navigate("folderSync/$taskId")
+                },
+                onNewTask = {
+                    navController.navigate("folderSync/${UUID.randomUUID()}")
+                },
+            )
+        }
+        composable(
+            route = "folderSync/{taskId}",
+            arguments = listOf(navArgument("taskId") { type = androidx.navigation.NavType.StringType }),
+        ) { entry ->
+            val taskId = entry.arguments?.getString("taskId") ?: return@composable
+            val model: FolderSyncViewModel = viewModel(
+                key = "folderSync-$taskId",
+                factory = FolderSyncViewModel.factory(application, taskId),
+            )
             FolderSyncScreen(
-                viewModel = folderSyncViewModel,
+                viewModel = model,
                 remoteFolderPicker = directoryPickerViewModel,
                 session = session,
                 onBack = { navController.popBackStack() },
-                onOpenConflicts = { navController.navigate("folderConflicts") },
+                onOpenConflicts = { navController.navigate("folderConflicts/$taskId") },
             )
         }
-        composable("folderConflicts") {
+        composable(
+            route = "folderConflicts/{taskId}",
+            arguments = listOf(navArgument("taskId") { type = androidx.navigation.NavType.StringType }),
+        ) { entry ->
+            val taskId = entry.arguments?.getString("taskId") ?: return@composable
+            val model: FolderSyncViewModel = viewModel(
+                key = "folderSync-$taskId",
+                factory = FolderSyncViewModel.factory(application, taskId),
+            )
             FolderConflictsScreen(
-                viewModel = folderSyncViewModel,
+                viewModel = model,
                 onBack = { navController.popBackStack() },
             )
         }

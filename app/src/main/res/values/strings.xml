@@ -2,6 +2,110 @@
 <resources>
     <string name="app_name">FileHub</string>
 
+    <string name="local_files_path">Path</string>
+
+    <string name="local_files_action_authorize">Allow local storage</string>
+
+    <string name="local_files_error_invalid_file">Invalid or unsupported file</string>
+    <string name="local_files_error_image_too_large">Image is too large to edit</string>
+
+    <string name="local_files_detail_read_only">Read-only</string>
+    <string name="local_files_detail_duration">Duration</string>
+    <string name="local_files_detail_resolution">Resolution</string>
+    <string name="local_files_detail_bitrate">Bitrate</string>
+    <string name="local_files_detail_folder_summary">%1$s items · %2$s</string>
+
+    <string name="local_files_search_hint">Search this folder and subfolders</string>
+
+    <string name="local_files_task_copying">Copying…</string>
+    <string name="local_files_task_moving">Moving…</string>
+    <string name="local_files_zip_conflict_body">A ZIP with this name already exists:</string>
+
+    <string name="local_files_previous">Previous item</string>
+    <string name="local_files_next">Next item</string>
+
+    <string name="local_files_open_with">Open with another app</string>
+
+    <string name="local_storage_volume">Storage volume</string>
+
+    <string name="local_files_error_invalid_path">Invalid path</string>
+    <string name="local_files_error_outside_root">Path is outside local storage</string>
+    <string name="local_files_error_not_directory">The target is not a folder</string>
+    <string name="local_files_error_not_found">File or folder not found</string>
+    <string name="local_files_error_already_exists">An item with this name already exists</string>
+    <string name="local_files_error_cannot_open">Unable to open local storage</string>
+    <string name="local_files_error_cannot_create">Unable to create item</string>
+    <string name="local_files_error_cannot_rename">Unable to rename item</string>
+    <string name="local_files_error_cannot_delete">Unable to delete item</string>
+    <string name="local_files_error_cannot_read">Unable to read file</string>
+    <string name="local_files_error_cannot_write">Unable to write file</string>
+    <string name="local_storage_removable">External storage</string>
+
+    <string name="local_files_action_reauthorize">Allow again</string>
+    <string name="local_files_error_same_folder">Cannot copy or move into the same folder or its subfolder</string>
+    <string name="local_files_message_local_copied">Copied %1$d item(s)</string>
+    <string name="local_files_message_local_moved">Moved %1$d item(s)</string>
+    <string name="local_files_message_saved">Saved</string>
+    <string name="local_files_archive_cancelled">Cancelled</string>
+    <string name="local_files_archive_done">Done</string>
+    <string name="local_files_conflict_title">Same-name items exist</string>
+    <string name="local_files_conflict_body">The destination already contains:</string>
+    <string name="local_files_conflict_keep_both">Keep both</string>
+    <string name="local_files_conflict_overwrite">Overwrite</string>
+    <string name="local_files_image_info">Image</string>
+
+    <string name="local_storage_enable">Enable local storage</string>
+    <string name="local_storage_title">Local storage</string>
+    <string name="local_storage_badge">On device</string>
+    <string name="local_directory_authorize_title">Allow local directory access?</string>
+    <string name="local_directory_authorize_body">FileHub needs All files access to browse and manage files on this device. It only accesses local files when you open the Local storage entry.</string>
+    <string name="local_directory_permission_denied">Local directory permission was not granted</string>
+    <string name="local_files_empty">This folder is empty</string>
+    <string name="local_files_working">Working…</string>
+    <string name="local_files_error_permission">Local storage permission is unavailable. Enable Local storage again or grant storage access.</string>
+    <string name="local_files_error_operation">Operation failed</string>
+    <string name="local_files_error_invalid_name">Invalid name</string>
+    <string name="local_files_error_not_zip">Select a ZIP file to extract</string>
+    <string name="local_files_error_too_many">Too many files</string>
+    <string name="local_files_error_too_large">Extracted size is too large</string>
+    <string name="local_files_error_bad_zip">Invalid ZIP file</string>
+    <string name="local_files_error_move_root">The server root directory cannot be moved</string>
+    <string name="local_files_open_failed">No app can open this file</string>
+    <string name="local_files_selected_count">%1$d selected</string>
+    <string name="local_files_remote_root_folder">server</string>
+    <string name="local_files_action_import_copy">Copy from server</string>
+    <string name="local_files_action_import_move">Move from server</string>
+    <string name="local_files_message_queued">Added %1$d files to the upload queue</string>
+    <string name="local_files_message_move_queued">Added %1$d files to the upload queue; local source will be deleted after all succeed</string>
+    <string name="local_files_message_import_queued">Added %1$d files to the download queue</string>
+    <string name="local_files_message_import_move_queued">Added %1$d files to the download queue; server source will be deleted after all succeed</string>
+    <string name="local_files_confirm_delete_title">Delete selected items?</string>
+    <string name="local_files_confirm_delete_body">%1$d item(s) will be deleted. This cannot be undone.</string>
+
+    <string name="share_target_label">Upload to FileHub</string>
+    <string name="share_upload_screen_title">Upload to FileHub</string>
+    <string name="share_upload_preparing">Preparing files…</string>
+    <string name="share_upload_no_files">No files to upload. Share a file or use Open with from another app.</string>
+    <string name="share_upload_too_many">Up to %1$d files at a time; extra files were skipped.</string>
+    <string name="share_upload_not_enough_space">Not enough free space to stage this file.</string>
+    <string name="share_upload_stage_failed">Could not read this file</string>
+    <string name="share_upload_login_required_title">Sign in first</string>
+    <string name="share_upload_login_required_body">Open FileHub and connect to a server before sharing files.</string>
+    <string name="share_upload_open_app">Open FileHub</string>
+    <string name="share_upload_files">Files (%1$d)</string>
+    <plurals name="share_upload_total">
+        <item quantity="one">%1$d file · %2$s</item>
+        <item quantity="other">%1$d files · %2$s</item>
+    </plurals>
+    <string name="share_upload_target">Upload to</string>
+    <string name="share_upload_action">Upload</string>
+    <plurals name="share_upload_queued">
+        <item quantity="one">Added %1$d file to the upload queue</item>
+        <item quantity="other">Added %1$d files to the upload queue</item>
+    </plurals>
+    <string name="share_upload_enqueue_failed">Could not add files to the upload queue</string>
+    <string name="share_upload_no_roots">This account has no writable online storage.</string>
+
     <string name="tab_servers">Servers</string>
     <string name="tab_browse">Browse</string>
     <string name="tab_my">Me</string>
@@ -49,6 +153,12 @@
     <string name="browse_no_roots">No directories are assigned to this account.</string>
 
     <string name="my_account">Account</string>
+    <string name="my_quick_actions">Quick actions</string>
+    <string name="my_settings">Settings</string>
+    <string name="my_action_transfers_desc">Uploads &amp; jobs</string>
+    <string name="my_action_photo_sync_desc">Back up albums</string>
+    <string name="my_action_folder_sync_desc">Sync with server</string>
+    <string name="my_action_shares_desc">Manage links</string>
     <string name="my_server">Server</string>
     <string name="my_logout">Sign out</string>
     <string name="my_token_expiry">Sign-in validity</string>
@@ -240,8 +350,43 @@
     <string name="photo_sync_save_failed">Could not save photo sync settings</string>
     <string name="folder_sync_channel">Folder sync</string>
     <string name="folder_sync_screen">Folder sync</string>
+    <string name="folder_sync_task_name">Task name</string>
+    <string name="folder_sync_new_task">New sync task</string>
+    <string name="folder_sync_empty_title">No folder sync tasks yet</string>
+    <string name="folder_sync_empty_body">Create a task to keep a phone folder in sync with a server folder.</string>
+    <string name="folder_sync_delete_task">Delete task</string>
+    <string name="folder_sync_delete_task_title">Delete sync task?</string>
+    <string name="folder_sync_delete_task_body">The task, its sync baseline, logs and conflict records will be removed. Files on the phone and server will not be deleted.</string>
+    <string name="folder_sync_delete_failed">Could not delete the sync task</string>
+    <string name="folder_sync_overlap_error">This target or local folder overlaps another sync task</string>
+    <string name="folder_sync_disabled_status">Off</string>
     <string name="folder_sync_local">Local folder</string>
     <string name="folder_sync_choose">Choose folder</string>
+    <string name="folder_sync_choose_saf">System folder picker</string>
+    <string name="folder_sync_local_mode_saf">Chosen with the system folder picker (SAF).</string>
+    <string name="folder_sync_local_mode_file">File access granted: the whole shared storage, Downloads and other restricted folders can be selected.</string>
+    <string name="folder_sync_local_info_cd">About local folder access</string>
+    <string name="folder_sync_local_info_title">Local folder access</string>
+    <string name="folder_sync_local_info_body">On Android 11+, granting file access lets you pick the internal storage root, Downloads and other restricted folders, and downloads keep their original modified time. Without file access, or on Android 10, FileHub uses the system folder picker (SAF); downloads then use the current time. Folder sync only accesses the folder you choose and never scans other files in the background.</string>
+    <string name="folder_sync_local_mode_legacy">Currently using the system folder picker (SAF). Pick the folder again to switch to file access mode.</string>
+    <string name="folder_sync_local_mode_file_missing">File access permission is off. Allow it again, then choose the folder again.</string>
+    <string name="folder_sync_file_access_title">Allow file access?</string>
+    <string name="folder_sync_file_access_body">Granting file access lets you pick the internal storage root, Downloads and other restricted folders and keeps original modified times. Without it, you can use the system folder picker; downloads won\'t keep original modified times.</string>
+    <string name="folder_sync_file_access_continue">Continue</string>
+    <string name="folder_sync_file_access_denied">File access permission was not granted. You can still choose a folder with the system picker.</string>
+    <string name="folder_sync_file_access_revoked">File access permission is off. Folder sync cannot run until you allow it again.</string>
+    <string name="folder_sync_file_access_grant">Allow file access</string>
+    <string name="folder_sync_file_access_unavailable_title">Not available on Android 10</string>
+    <string name="folder_sync_file_access_unavailable_body">Android 10 does not support All files access. Please use the system folder picker (SAF) instead.</string>
+    <string name="folder_sync_file_access_settings_failed">Could not open storage settings</string>
+    <string name="folder_sync_error_local_permission">Storage access permission was revoked; allow it again in folder sync settings.</string>
+    <string name="local_storage_root">Internal storage</string>
+    <string name="local_folder_picker_title">Choose local folder</string>
+    <string name="local_folder_picker_up">Up one level</string>
+    <string name="local_folder_picker_empty">No subfolders</string>
+    <string name="local_folder_picker_select">Use this folder</string>
+    <string name="local_folder_picker_unreadable">This folder cannot be read</string>
+    <string name="sync_block_local_permission">storage access permission revoked</string>
     <string name="folder_sync_mode">Direction</string>
     <string name="folder_sync_mode_upload">Phone → server</string>
     <string name="folder_sync_mode_download">Server → phone</string>
@@ -710,6 +855,7 @@
     <string name="sync_phase_queued">Queued</string>
     <string name="sync_phase_scanning">Scanning</string>
     <string name="sync_phase_syncing">Syncing %1$d / %2$d</string>
+    <string name="sync_phase_continuing">Continuing %1$d / %2$d</string>
     <string name="sync_phase_stopping">Stopping…</string>
     <string name="sync_phase_cancelling">Cancelling…</string>
     <string name="sync_phase_stopped">Stopped</string>

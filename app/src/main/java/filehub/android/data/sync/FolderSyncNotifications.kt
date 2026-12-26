@@ -14,7 +14,7 @@ object FolderSyncNotifications {
     private const val CHANNEL_ID = "filehub_folder_sync"
     private const val ID = 5401
 
-    fun idFor(profileId: String): Int = ID + (profileId.hashCode() and 0x0FFFFF)
+    fun idFor(taskId: String): Int = ID + (taskId.hashCode() and 0x0FFFFF)
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT < 26) return
@@ -34,6 +34,7 @@ object FolderSyncNotifications {
         context: Context,
         state: SyncNotificationState,
         profileId: String,
+        taskId: String,
     ): ForegroundInfo {
         ensureChannel(context)
         val notification = SyncNotificationBuilder.build(
@@ -44,25 +45,31 @@ object FolderSyncNotifications {
             profileId = profileId,
             state = state,
             ongoing = true,
+            taskId = taskId,
         )
         return if (Build.VERSION.SDK_INT >= 29) {
             ForegroundInfo(
-                idFor(profileId),
+                idFor(taskId),
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
             )
         } else {
-            ForegroundInfo(idFor(profileId), notification)
+            ForegroundInfo(idFor(taskId), notification)
         }
     }
 
     @SuppressLint("MissingPermission") // guarded by canNotify()
-    fun update(context: Context, state: SyncNotificationState, profileId: String) {
+    fun update(
+        context: Context,
+        state: SyncNotificationState,
+        profileId: String,
+        taskId: String,
+    ) {
         if (!SyncNotificationBuilder.canNotify(context)) return
         ensureChannel(context)
         runCatching {
             NotificationManagerCompat.from(context).notify(
-                idFor(profileId),
+                idFor(taskId),
                 SyncNotificationBuilder.build(
                     context,
                     CHANNEL_ID,
@@ -71,20 +78,26 @@ object FolderSyncNotifications {
                     profileId,
                     state,
                     ongoing = true,
+                    taskId = taskId,
                 ),
             )
         }
     }
 
     @SuppressLint("MissingPermission")
-    fun finished(context: Context, state: SyncNotificationState, profileId: String) {
+    fun finished(
+        context: Context,
+        state: SyncNotificationState,
+        profileId: String,
+        taskId: String,
+    ) {
         if (!SyncNotificationBuilder.canNotify(context)) return
         ensureChannel(context)
         // Remove the foreground/ongoing notification before posting the summary.
-        runCatching { NotificationManagerCompat.from(context).cancel(idFor(profileId)) }
+        runCatching { NotificationManagerCompat.from(context).cancel(idFor(taskId)) }
         runCatching {
             NotificationManagerCompat.from(context).notify(
-                idFor(profileId) + 1,
+                idFor(taskId) + 1,
                 SyncNotificationBuilder.build(
                     context,
                     CHANNEL_ID,
@@ -93,12 +106,13 @@ object FolderSyncNotifications {
                     profileId,
                     state,
                     ongoing = false,
+                    taskId = taskId,
                 ),
             )
         }
     }
 
-    fun cancel(context: Context, profileId: String) {
-        runCatching { NotificationManagerCompat.from(context).cancel(idFor(profileId)) }
+    fun cancel(context: Context, taskId: String) {
+        runCatching { NotificationManagerCompat.from(context).cancel(idFor(taskId)) }
     }
 }

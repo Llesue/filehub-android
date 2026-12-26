@@ -7,6 +7,7 @@ import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -155,6 +156,7 @@ fun TextEditorScreen(
     markdownImages: MarkdownImageContext? = null,
     onOpenLink: ((MarkdownLinkTarget) -> Unit)? = null,
     allowTaskToggle: Boolean = allowEditing,
+    dockOutline: Boolean = false,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -190,6 +192,7 @@ fun TextEditorScreen(
     var findIndex by remember { mutableIntStateOf(0) }
     var findFocusRequest by remember { mutableIntStateOf(0) }
     var outlineSheet by remember { mutableStateOf(false) }
+    var outlineDrawer by remember { mutableStateOf(false) }
     var outline by remember { mutableStateOf<List<MarkdownHeading>>(emptyList()) }
     val outlineController = remember { MarkdownOutlineController() }
     val outlineState = remember { MarkdownOutlineState() }
@@ -364,6 +367,7 @@ fun TextEditorScreen(
     fun jumpToOutline(index: Int) {
         val heading = outline.getOrNull(index) ?: return
         val offset = heading.offset.coerceIn(0, state.content.length)
+        outlineState.activeIndex = index
         if (editing) {
             fieldValue = fieldValue.copy(selection = TextRange(offset))
             textFocus.requestFocus()
@@ -413,7 +417,7 @@ fun TextEditorScreen(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                val sideOutline = showOutline && maxWidth >= 760.dp
+                val sideOutline = showOutline && dockOutline && maxWidth >= 640.dp
                 val outlineWidth = if (maxWidth >= 1000.dp) 240.dp else 220.dp
                 Column(
                     modifier = Modifier
@@ -592,7 +596,11 @@ fun TextEditorScreen(
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             if (showOutline && !sideOutline) {
-                                IconButton(onClick = { outlineSheet = true }) {
+                                IconButton(
+                                    onClick = {
+                                        if (dockOutline) outlineDrawer = true else outlineSheet = true
+                                    },
+                                ) {
                                     Icon(
                                         Icons.AutoMirrored.Filled.List,
                                         contentDescription = stringResource(R.string.editor_outline),
@@ -756,6 +764,53 @@ fun TextEditorScreen(
                             }
                         }
                     }
+                    }
+                }
+                if (outlineDrawer && !sideOutline && showOutline) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.28f))
+                            .clickable { outlineDrawer = false }
+                            .zIndex(3f),
+                    )
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(280.dp)
+                            .fillMaxHeight()
+                            .zIndex(4f),
+                        color = palette.background,
+                        contentColor = palette.text,
+                    ) {
+                        Column(modifier = Modifier.fillMaxHeight()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.editor_outline),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(onClick = { outlineDrawer = false }) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.common_close),
+                                    )
+                                }
+                            }
+                            MarkdownOutlinePane(
+                                outline = outline,
+                                state = outlineState,
+                                onJump = { index ->
+                                    outlineDrawer = false
+                                    jumpToOutline(index)
+                                },
+                                modifier = Modifier.fillMaxHeight().weight(1f),
+                            )
+                        }
                     }
                 }
             }

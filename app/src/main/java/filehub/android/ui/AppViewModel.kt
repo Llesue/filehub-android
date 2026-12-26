@@ -99,6 +99,12 @@ class AppViewModel(
             started = SharingStarted.Eagerly,
             initialValue = null,
         )
+    val localDirectoryEnabled: StateFlow<Boolean> = settingsStore.localDirectoryEnabled
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = false,
+        )
 
     private val _appUnlocked = MutableStateFlow(false)
     val appUnlocked: StateFlow<Boolean> = _appUnlocked.asStateFlow()
@@ -403,9 +409,9 @@ class AppViewModel(
                 photoSyncRepository.catchUp(profile.id)
             }
         }
-        folderSyncRepository.config(profile.id)?.let { config ->
+        folderSyncRepository.tasks(profile.id).forEach { config ->
             if (config.enabled && isScheduleOverdue(config.lastRunAt, config.schedule, now)) {
-                folderSyncRepository.catchUp(profile.id)
+                folderSyncRepository.catchUp(config.id)
             }
         }
     }
@@ -432,6 +438,10 @@ class AppViewModel(
 
     fun setAppLockEnabled(enabled: Boolean) {
         viewModelScope.launch { settingsStore.setAppLockEnabled(enabled) }
+    }
+
+    fun setLocalDirectoryEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsStore.setLocalDirectoryEnabled(enabled) }
     }
 
     fun setAppUnlocked(value: Boolean) {

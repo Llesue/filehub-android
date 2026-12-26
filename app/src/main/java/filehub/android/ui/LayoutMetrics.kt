@@ -8,8 +8,9 @@ internal fun shellModeFor(
     heightDp: Int,
     smallestWidthDp: Int,
 ): ShellMode = when {
-    // Tablets and car head units keep the same shell in both orientations.
-    smallestWidthDp >= 600 -> ShellMode.Wide
+    // Tablets and car head units keep the same shell in both orientations,
+    // unless a narrow split/freeform window leaves too little room.
+    smallestWidthDp >= 600 && widthDp >= 600 -> ShellMode.Wide
     widthDp > heightDp && widthDp >= 600 -> ShellMode.Landscape
     else -> ShellMode.Compact
 }

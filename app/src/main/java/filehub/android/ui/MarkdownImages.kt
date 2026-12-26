@@ -49,8 +49,11 @@ private fun HttpUrl.sameOrigin(other: HttpUrl): Boolean =
 
 internal fun markdownImagesPlugin(images: MarkdownImageContext): ImagesPlugin =
     ImagesPlugin.create { plugin ->
-        plugin.addSchemeHandler(AuthenticatedImageSchemeHandler(images))
+        plugin.addSchemeHandler(NetworkImageSchemeHandler { images.tokenFor(it) })
     }
+
+internal fun anonymousImageSchemeHandler(): SchemeHandler =
+    NetworkImageSchemeHandler { null }
 
 internal fun markdownImagePostProcessor(images: MarkdownImageContext): PostProcessor =
     PostProcessor { node ->
@@ -70,8 +73,8 @@ private fun rewriteImages(images: MarkdownImageContext, root: Node) {
     }
 }
 
-private class AuthenticatedImageSchemeHandler(
-    private val images: MarkdownImageContext,
+private class NetworkImageSchemeHandler(
+    private val tokenForUrl: (String) -> String?,
 ) : SchemeHandler() {
 
     override fun supportedSchemes(): Collection<String> = listOf("http", "https")
@@ -82,7 +85,7 @@ private class AuthenticatedImageSchemeHandler(
             .header("Accept", "image/*")
             .header("User-Agent", USER_AGENT)
             .apply {
-                images.tokenFor(raw)?.let { header("Authorization", "Bearer $it") }
+                tokenForUrl(raw)?.let { header("Authorization", "Bearer $it") }
             }
             .build()
         val response = try {
@@ -137,7 +140,7 @@ internal class MarkdownImagePlugin(
  * and shifts the rest of the document off-screen. Fall back to the available
  * viewport width until layout provides the real one.
  */
-private class BoundedImageSizeResolver(
+internal class BoundedImageSizeResolver(
     private val fallbackWidthPx: Int,
 ) : ImageSizeResolver() {
     override fun resolveImageSize(drawable: AsyncDrawable): Rect {

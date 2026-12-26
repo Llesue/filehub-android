@@ -1,5 +1,6 @@
 package filehub.android.data.sync
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -37,5 +38,76 @@ class SyncTargetsTest {
     fun `root of a root overlaps everything below it`() {
         assertTrue(SyncTargets.overlaps(1, "", 1, "phone/mi"))
         assertTrue(SyncTargets.overlaps(1, "phone/mi", 1, ""))
+    }
+
+    @Test
+    fun `local direct paths cannot overlap themselves or contain each other`() {
+        assertTrue(
+            SyncTargets.localOverlaps(
+                LocalFolderAccess.FILE,
+                "/storage/emulated/0/DCIM",
+                LocalFolderAccess.FILE,
+                "/storage/emulated/0/DCIM",
+            ),
+        )
+        assertTrue(
+            SyncTargets.localOverlaps(
+                LocalFolderAccess.FILE,
+                "/storage/emulated/0/DCIM/Camera",
+                LocalFolderAccess.FILE,
+                "/storage/emulated/0/DCIM/",
+            ),
+        )
+        assertFalse(
+            SyncTargets.localOverlaps(
+                LocalFolderAccess.FILE,
+                "/storage/emulated/0/DCIM",
+                LocalFolderAccess.FILE,
+                "/storage/emulated/0/DCIM2",
+            ),
+        )
+    }
+
+    @Test
+    fun `saf tree uris only overlap when identical`() {
+        val tree = "content://com.android.externalstorage.documents/tree/primary%3ADCIM"
+        assertTrue(
+            SyncTargets.localOverlaps(
+                LocalFolderAccess.SAF,
+                tree,
+                LocalFolderAccess.SAF,
+                tree,
+            ),
+        )
+        assertFalse(
+            SyncTargets.localOverlaps(
+                LocalFolderAccess.SAF,
+                tree,
+                LocalFolderAccess.SAF,
+                "$tree%2FCamera",
+            ),
+        )
+        assertFalse(
+            SyncTargets.localOverlaps(
+                LocalFolderAccess.SAF,
+                tree,
+                LocalFolderAccess.FILE,
+                "/storage/emulated/0/DCIM",
+            ),
+        )
+        assertFalse(
+            SyncTargets.localOverlaps(
+                LocalFolderAccess.FILE,
+                "",
+                LocalFolderAccess.FILE,
+                "/storage/emulated/0/DCIM",
+            ),
+        )
+    }
+
+    @Test
+    fun `legacy folder task id is deterministic per profile`() {
+        assertEquals("legacy-p1", legacyFolderTaskId("p1"))
+        assertEquals(legacyFolderTaskId("p1"), legacyFolderTaskId("p1"))
     }
 }

@@ -1,5 +1,7 @@
 package filehub.android.ui
 
+import filehub.android.core.model.FileSort
+import filehub.android.data.playback.AudioPlayerController
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
@@ -37,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import filehub.android.R
 import filehub.android.core.model.BrowserViewMode
+import filehub.android.core.model.FileKind
 import filehub.android.core.model.FileRoot
 import filehub.android.core.model.SortOrder
 import filehub.android.data.SessionState
@@ -68,16 +73,40 @@ fun TabletBrowseScreen(
     onToggleTheme: () -> Unit,
     imageLoader: coil3.ImageLoader? = null,
     onSearch: (Long?) -> Unit,
+    onRetry: () -> Unit = {},
+    onAddServer: () -> Unit = {},
+    onReauth: (String) -> Unit = {},
     onPauseAudio: () -> Unit,
     onResumeAudio: () -> Unit,
     directoryPicker: DirectoryPickerViewModel,
     onOpenMy: () -> Unit,
     onOpenServerPicker: () -> Unit,
     onShares: () -> Unit,
+    localDirectoryEnabled: Boolean = false,
+    onOpenLocalDirectory: (() -> Unit)? = null,
+    localFilesViewModel: LocalFilesViewModel,
+    localRootActive: Boolean = false,
+    onLocalRootActiveChange: (Boolean) -> Unit = {},
+    audioController: AudioPlayerController,
 ) {
     val files by filesViewModel.state.collectAsStateWithLifecycle()
+    val localState by localFilesViewModel.state.collectAsStateWithLifecycle()
     val active = session.active
     var createRequest by remember { mutableIntStateOf(0) }
+    var localCreateRequest by remember { mutableIntStateOf(0) }
+    var localPreviewOpen by remember { mutableStateOf(false) }
+    val localSelecting = localRootActive && localState.selected.isNotEmpty()
+    val selectionLocked = localSelecting || (!localRootActive && files.selectionMode)
+    val textDocumentOpen = (localRootActive && localPreviewOpen) ||
+        (!localRootActive && files.previewEntry?.let { entry ->
+        !entry.isDir && (
+            entry.kind == FileKind.Text ||
+                entry.kind == FileKind.Code ||
+                entry.kind == FileKind.Config ||
+                entry.isMarkdown ||
+                files.previewAsText
+            )
+    } == true)
 
     LaunchedEffect(active?.id, session.roots.map { it.id }, files.profile?.id, files.root?.id) {
         val profile = session.active ?: return@LaunchedEffect
@@ -103,7 +132,20 @@ fun TabletBrowseScreen(
                 session = session,
                 files = files,
                 onOpenServerPicker = onOpenServerPicker,
-                onSearch = { onSearch(files.root?.id) },
+                onSearch = {
+                    onSearch(if (files.root?.isRemote == true) null else files.root?.id)
+                },
+                onRefresh = {
+                    if (localRootActive) {
+                        localFilesViewModel.refresh()
+                    } else if (files.root != null) {
+                        filesViewModel.refresh()
+                    } else {
+                        onRetry()
+                    }
+                },
+                selectionLocked = selectionLocked,
+                documentOpen = textDocumentOpen,
                 onViewChange = filesViewModel::setView,
                 onSortChange = filesViewModel::setSort,
                 theme = theme,
@@ -113,6 +155,12 @@ fun TabletBrowseScreen(
                 onOpenMy = onOpenMy,
                 sidebarWidth = sidebarWidth,
                 compact = compactHeader,
+                localActive = localRootActive,
+                localState = localState,
+                onLocalSearch = localFilesViewModel::requestSearch,
+                onLocalViewChange = localFilesViewModel::setView,
+                onLocalSortChange = localFilesViewModel::setSort,
+                onLocalUpload = { localCreateRequest++ },
             )
             Box(
                 modifier = Modifier
@@ -123,16 +171,23 @@ fun TabletBrowseScreen(
             Row(modifier = Modifier.weight(1f)) {
                 TabletSidebar(
                     session = session,
-                    selectedRootId = files.root?.id,
+                    selectedRootId = if (localRootActive) null else files.root?.id,
                     usage = usage,
                     serverVersion = serverVersion,
                     clientUpdate = clientUpdate,
                     imageLoader = imageLoader,
                     onOpenRoot = { root ->
+                        localFilesViewModel.clearSelection()
+                        filesViewModel.clearSelection()
+                        onLocalRootActiveChange(false)
                         session.active?.let { profile -> filesViewModel.open(profile, root, "") }
                     },
+                    selectionLocked = selectionLocked,
                     onShares = onShares,
                     width = sidebarWidth,
+                    localDirectoryEnabled = localDirectoryEnabled,
+                    localRootSelected = localRootActive,
+                    onOpenLocalDirectory = onOpenLocalDirectory,
                 )
                 Box(
                     modifier = Modifier
@@ -145,19 +200,60 @@ fun TabletBrowseScreen(
                         .weight(1f)
                         .fillMaxHeight(),
                 ) {
-                    when {
-                        active == null && session.loading -> TabletLoading()
+                    if (localRootActive) {
+                        LocalFilesScreen(
+                            viewModel = localFilesViewModel,
+                            session = session,
+                            directoryPicker = directoryPicker,
+                            audioController = audioController,
+                            embedded = true,
+                            tabletMode = true,
+                            createRequest = localCreateRequest,
+                            onCreateRequestConsumed = { localCreateRequest = 0 },
+                            onPauseAudio = onPauseAudio,
+                            onResumeAudio = onResumeAudio,
+                            onPreviewChange = { localPreviewOpen = it },
+                            onRequestLocalPermission = onOpenLocalDirectory ?: {},
+                            onBack = { onLocalRootActiveChange(false) },
+                        )
+                    } else when {
+                        active == null && (session.loading || session.rootsLoading) -> TabletLoading()
+                        active == null && session.error != null -> TabletEmpty(
+                            title = session.error.orEmpty(),
+                            body = stringResource(R.string.browse_no_server_body),
+                            actionLabel = stringResource(R.string.browse_retry),
+                            onAction = onRetry,
+                        )
                         active == null -> TabletEmpty(
                             title = stringResource(R.string.browse_no_server_title),
                             body = stringResource(R.string.browse_no_server_body),
+                            actionLabel = stringResource(R.string.servers_add),
+                            onAction = onAddServer,
                         )
+                        files.root == null && session.needsLogin -> TabletEmpty(
+                            title = stringResource(R.string.servers_needs_login),
+                            body = active.displayName,
+                            actionLabel = stringResource(R.string.servers_reauth_title),
+                            onAction = { onReauth(active.id) },
+                        )
+                        files.root == null && session.error != null -> TabletEmpty(
+                            title = session.error.orEmpty(),
+                            body = stringResource(R.string.column_empty_body),
+                            actionLabel = stringResource(R.string.browse_retry),
+                            onAction = onRetry,
+                        )
+                        files.root == null && session.rootsLoading -> TabletLoading()
                         files.root == null && session.roots.isEmpty() -> TabletEmpty(
                             title = stringResource(R.string.browse_no_roots),
                             body = stringResource(R.string.column_empty_body),
+                            actionLabel = stringResource(R.string.common_refresh),
+                            onAction = onRetry,
                         )
                         files.root == null -> TabletEmpty(
                             title = stringResource(R.string.column_empty_title),
                             body = stringResource(R.string.column_empty_body),
+                            actionLabel = stringResource(R.string.servers_add),
+                            onAction = onAddServer,
                         )
                         else -> FileBrowserScreen(
                             viewModel = filesViewModel,
@@ -168,8 +264,10 @@ fun TabletBrowseScreen(
                             directoryPicker = directoryPicker,
                             shell = ShellMode.Wide,
                             onOpenMy = onOpenMy,
+                            onOpenLocalDirectory = onOpenLocalDirectory,
                             tabletMode = true,
                             tabletCreateRequest = createRequest,
+                            onTabletCreateRequestConsumed = { createRequest = 0 },
                             onBack = {
                                 if (files.path.isNotEmpty()) filesViewModel.goUp()
                             },
@@ -187,6 +285,9 @@ private fun TabletTopBar(
     files: FileBrowserState,
     onOpenServerPicker: () -> Unit,
     onSearch: () -> Unit,
+    onRefresh: () -> Unit = {},
+    selectionLocked: Boolean = false,
+    documentOpen: Boolean = false,
     onViewChange: (BrowserViewMode) -> Unit,
     onSortChange: (filehub.android.core.model.FileSort) -> Unit,
     theme: String,
@@ -196,11 +297,37 @@ private fun TabletTopBar(
     onOpenMy: () -> Unit,
     sidebarWidth: Dp,
     compact: Boolean,
+    localActive: Boolean = false,
+    localState: LocalFilesUiState? = null,
+    onLocalSearch: () -> Unit = {},
+    onLocalViewChange: (BrowserViewMode) -> Unit = {},
+    onLocalSortChange: (FileSort) -> Unit = {},
+    onLocalUpload: () -> Unit = {},
 ) {
     val active = session.active
     val context = LocalContext.current
-    val canSearch = files.root != null && files.root.isRemote != true
-    val canUpload = files.root != null && !files.readOnly
+    val currentView = if (localActive) localState?.view ?: BrowserViewMode.List else files.view
+    val currentSort = if (localActive) localState?.sort ?: FileSort.Name else files.sort
+    val currentOrder = if (localActive) localState?.order ?: SortOrder.Asc else files.order
+    val canSearch = !selectionLocked && !documentOpen && if (localActive) {
+        localState?.ready == true
+    } else {
+        active != null
+    }
+    val canUpload = !selectionLocked && !documentOpen && if (localActive) {
+        localState?.ready == true && localState.busy != true
+    } else {
+        files.root != null && !files.readOnly
+    }
+    val canRefresh = !selectionLocked && if (localActive) {
+        localState?.ready == true && localState.busy != true
+    } else {
+        active != null
+    }
+    val searchAction = if (localActive) onLocalSearch else onSearch
+    val viewAction = if (localActive) onLocalViewChange else onViewChange
+    val sortAction = if (localActive) onLocalSortChange else onSortChange
+    val uploadAction = if (localActive) onLocalUpload else onUpload
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.background,
@@ -216,7 +343,7 @@ private fun TabletTopBar(
             Row(
                 modifier = Modifier
                     .width(sidebarWidth)
-                    .clickable(onClick = onOpenServerPicker)
+                    .clickable(enabled = !selectionLocked, onClick = onOpenServerPicker)
                     .padding(start = 16.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -257,7 +384,7 @@ private fun TabletTopBar(
                         .weight(1f)
                         .widthIn(max = 560.dp)
                         .height(38.dp)
-                        .clickable(enabled = canSearch, onClick = onSearch),
+                        .clickable(enabled = canSearch, onClick = searchAction),
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                 ) {
@@ -273,7 +400,9 @@ private fun TabletTopBar(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = stringResource(R.string.search_hint),
+                            text = stringResource(
+                                if (localActive) R.string.local_files_search_hint else R.string.search_hint,
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -288,22 +417,33 @@ private fun TabletTopBar(
                     Row {
                         ViewButton(
                             icon = R.drawable.ic_view_list,
-                            selected = files.view == BrowserViewMode.List,
-                            onClick = { onViewChange(BrowserViewMode.List) },
+                            selected = currentView == BrowserViewMode.List,
+                            enabled = !selectionLocked && !documentOpen,
+                            contentDescription = stringResource(R.string.file_view_list),
+                            onClick = { viewAction(BrowserViewMode.List) },
                         )
                         ViewButton(
                             icon = R.drawable.ic_view_grid,
-                            selected = files.view == BrowserViewMode.Grid,
-                            onClick = { onViewChange(BrowserViewMode.Grid) },
+                            selected = currentView == BrowserViewMode.Grid,
+                            enabled = !selectionLocked && !documentOpen,
+                            contentDescription = stringResource(R.string.file_view_grid),
+                            onClick = { viewAction(BrowserViewMode.Grid) },
                         )
                     }
                 }
                 SortChip(
-                    sort = files.sort,
-                    order = files.order,
-                    remote = files.root?.isRemote == true,
-                    onSort = onSortChange,
+                    sort = currentSort,
+                    order = currentOrder,
+                    remote = !localActive && files.root?.isRemote == true,
+                    onSort = sortAction,
+                    enabled = !selectionLocked && !documentOpen,
                 )
+                IconButton(onClick = onRefresh, enabled = canRefresh) {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        contentDescription = stringResource(R.string.common_refresh),
+                    )
+                }
                 IconButton(onClick = onToggleTheme) {
                     Icon(
                         painter = painterResource(R.drawable.ic_theme),
@@ -314,7 +454,7 @@ private fun TabletTopBar(
                 }
                 if (compact) {
                     Button(
-                        onClick = onUpload,
+                        onClick = uploadAction,
                         enabled = canUpload,
                         modifier = Modifier.size(38.dp),
                         contentPadding = PaddingValues(0.dp),
@@ -330,7 +470,7 @@ private fun TabletTopBar(
                     }
                 } else {
                     Button(
-                        onClick = onUpload,
+                        onClick = uploadAction,
                         enabled = canUpload,
                         modifier = Modifier.height(38.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp),
@@ -386,10 +526,13 @@ private fun TabletTopBar(
 private fun ViewButton(
     icon: Int,
     selected: Boolean,
+    enabled: Boolean = true,
+    contentDescription: String? = null,
     onClick: () -> Unit,
 ) {
     IconButton(
         onClick = onClick,
+        enabled = enabled,
         modifier = Modifier
             .size(38.dp)
             .then(
@@ -405,7 +548,7 @@ private fun ViewButton(
     ) {
         Icon(
             painter = painterResource(icon),
-            contentDescription = null,
+            contentDescription = contentDescription,
             tint = if (selected) {
                 MaterialTheme.colorScheme.onPrimaryContainer
             } else {
@@ -427,6 +570,10 @@ private fun TabletSidebar(
     onOpenRoot: (FileRoot) -> Unit,
     onShares: () -> Unit,
     width: Dp,
+    localDirectoryEnabled: Boolean = false,
+    localRootSelected: Boolean = false,
+    selectionLocked: Boolean = false,
+    onOpenLocalDirectory: (() -> Unit)? = null,
 ) {
     Surface(
         modifier = Modifier
@@ -444,10 +591,13 @@ private fun TabletSidebar(
                     RootColumn(
                         roots = session.roots,
                         selectedRootId = selectedRootId,
-                        enabled = true,
+                        enabled = !selectionLocked,
                         baseUrl = session.active?.baseUrl,
                         imageLoader = imageLoader,
                         onSelect = onOpenRoot,
+                        localDirectoryEnabled = localDirectoryEnabled,
+                        localRootSelected = localRootSelected,
+                        onOpenLocalDirectory = onOpenLocalDirectory,
                     )
                 }
             }
@@ -489,7 +639,12 @@ private fun TabletLoading() {
 }
 
 @Composable
-private fun TabletEmpty(title: String, body: String) {
+private fun TabletEmpty(
+    title: String,
+    body: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -507,5 +662,11 @@ private fun TabletEmpty(title: String, body: String) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        if (actionLabel != null && onAction != null) {
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = onAction) {
+                Text(actionLabel)
+            }
+        }
     }
 }

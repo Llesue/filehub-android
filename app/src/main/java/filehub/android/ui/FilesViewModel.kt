@@ -1,5 +1,13 @@
 package filehub.android.ui
 
+import filehub.android.data.local.LocalEntry
+import filehub.android.data.local.LocalFsException
+import filehub.android.data.local.LocalFsErrorKind
+import filehub.android.data.local.LocalBrowserFsFactory
+import filehub.android.data.local.LocalBrowserFs
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import java.util.UUID
 import android.app.Application
 import android.net.Uri
 import coil3.ImageLoader
@@ -162,6 +170,20 @@ data class FileBrowserState(
         get() = root?.let { it.isRemote && it.online == false } == true
 }
 
+private data class RemoteLocalFile(
+    val path: String,
+    val relativePath: String,
+    val name: String,
+    val size: Long,
+    val mtime: Long,
+    val mimeType: String,
+)
+
+private data class RemoteLocalPlan(
+    val dirs: MutableList<String> = mutableListOf(),
+    val files: MutableList<RemoteLocalFile> = mutableListOf(),
+)
+
 class FilesViewModel(
     private val application: Application,
     private val repository: FilesRepository,
@@ -183,12 +205,20 @@ class FilesViewModel(
     private val _imageLoader = MutableStateFlow<ImageLoader?>(null)
     val imageLoader: StateFlow<ImageLoader?> = _imageLoader.asStateFlow()
 
+    private val viewState = BrowserViewStateController(
+        repository = browserStateRepository,
+        scope = viewModelScope,
+        defaultSort = FileSort.Modified,
+        defaultOrder = SortOrder.Desc,
+        defaultView = BrowserViewMode.List,
+    )
+    private val selection = BrowserSelectionController()
+
     private var activeToken: String? = null
 
     private var loadJob: Job? = null
     private var navJob: Job? = null
     private var imageInfoJob: Job? = null
-    private var persistScrollJob: Job? = null
     private var uploadRefreshJob: Job? = null
     private var jobCompensationJob: Job? = null
     private val finishingJobs = mutableSetOf<String>()
@@ -197,10 +227,6 @@ class FilesViewModel(
     private val seenCompletedUploads = mutableSetOf<String>()
     private var uploadsPrimed = false
 
-    private var listIndex = 0
-    private var listOffset = 0
-    private var gridIndex = 0
-    private var gridOffset = 0
     private var previewDeleteTarget: FileEntry? = null
     private var pendingPreviewPath: String? = null
 
@@ -287,7 +313,8 @@ class FilesViewModel(
         loadJob?.cancel()
         navJob?.cancel()
         cancelDirSizes()
-        resetScrollPosition()
+        selection.clear()
+        viewState.resetScroll()
         _state.value = FileBrowserState(
             profile = profile,
             root = root,
@@ -304,11 +331,10 @@ class FilesViewModel(
             }
         }
         navJob = viewModelScope.launch {
-            val saved = browserStateRepository.get(profile.id, root.id, normalized)
-                ?: BrowserState.Default
+            val snapshot = viewState.load(profile.id, root.id, normalized)
             val current = _state.value
             if (current.root?.id != root.id || current.path != normalized) return@launch
-            applyBrowserState(saved)
+            applyBrowserViewSnapshot(snapshot)
             load(path = normalized, append = false)
         }
     }
@@ -326,13 +352,17 @@ class FilesViewModel(
         sort: FileSort,
         order: SortOrder,
         view: BrowserViewMode,
+        readOnly: Boolean = root.readOnly,
+        readOnlyReason: String? = null,
+        scroll: ScrollRestore? = null,
     ) {
         val normalized = normalizePath(path)
         persistCurrentState()
         loadJob?.cancel()
         navJob?.cancel()
         cancelDirSizes()
-        resetScrollPosition()
+        selection.clear()
+        viewState.restore(sort, order, view, scroll)
         _state.value = FileBrowserState(
             profile = profile,
             root = root,
@@ -340,10 +370,12 @@ class FilesViewModel(
             entries = entries,
             loading = false,
             nextCursor = nextCursor,
-            readOnly = root.readOnly,
+            readOnly = readOnly,
+            readOnlyReason = readOnlyReason,
             sort = sort,
             order = order,
             view = view,
+            restore = scroll,
         )
         viewModelScope.launch {
             repository.tokenFor(profile)?.let { token ->
@@ -445,7 +477,7 @@ class FilesViewModel(
         loadJob?.cancel()
         navJob?.cancel()
         cancelDirSizes()
-        resetScrollPosition()
+        viewState.resetScroll()
         _state.update {
             it.copy(
                 path = normalized,
@@ -454,15 +486,15 @@ class FilesViewModel(
                 loading = true,
                 error = null,
                 operationError = null,
+                selected = selection.clear(),
                 restore = null,
             )
         }
         navJob = viewModelScope.launch {
-            val saved = browserStateRepository.get(profile.id, root.id, normalized)
-                ?: BrowserState.Default
+            val snapshot = viewState.load(profile.id, root.id, normalized)
             val current = _state.value
             if (current.root?.id != root.id || current.path != normalized) return@launch
-            applyBrowserState(saved)
+            applyBrowserViewSnapshot(snapshot)
             load(path = normalized, append = false)
         }
     }
@@ -533,19 +565,18 @@ class FilesViewModel(
     }
 
     fun toggleSelection(entry: FileEntry) {
-        _state.update {
-            val next = it.selected.toMutableSet()
-            if (!next.add(entry.name)) next.remove(entry.name)
-            it.copy(selected = next)
-        }
+        val next = selection.toggle(entry.name)
+        _state.update { it.copy(selected = next) }
     }
 
     fun clearSelection() {
-        _state.update { it.copy(selected = emptySet()) }
+        val next = selection.clear()
+        _state.update { it.copy(selected = next) }
     }
 
     fun selectAll() {
-        _state.update { it.copy(selected = it.entries.map(FileEntry::name).toSet()) }
+        val next = selection.selectAll(_state.value.entries.map(FileEntry::name))
+        _state.update { it.copy(selected = next) }
     }
 
     fun loadProperties(entry: FileEntry) {
@@ -595,7 +626,7 @@ class FilesViewModel(
         }
         _state.update {
             it.copy(
-                selected = entries.map(FileEntry::name).toSet(),
+                selected = selection.selectAll(entries.map(FileEntry::name)),
                 operationLoading = true,
                 operationError = null,
             )
@@ -630,7 +661,7 @@ class FilesViewModel(
                         it.copy(
                             operationLoading = false,
                             deletePreview = null,
-                            selected = emptySet(),
+                            selected = selection.clear(),
                             operationError = null,
                         )
                     }
@@ -1160,21 +1191,12 @@ class FilesViewModel(
     }
 
     fun setSort(sort: FileSort) {
-        val current = _state.value
-        val next = if (sort == current.sort) {
-            current.copy(order = if (current.order == SortOrder.Asc) SortOrder.Desc else SortOrder.Asc)
-        } else {
-            current.copy(sort = sort, order = SortOrder.Asc)
-        }
-        listIndex = 0
-        listOffset = 0
-        gridIndex = 0
-        gridOffset = 0
+        val snapshot = viewState.requestSort(sort)
         _state.update {
             it.copy(
-                sort = next.sort,
-                order = next.order,
-                restore = ScrollRestore(it.view, 0, 0),
+                sort = snapshot.sort,
+                order = snapshot.order,
+                restore = snapshot.restore,
             )
         }
         persistCurrentState()
@@ -1182,19 +1204,17 @@ class FilesViewModel(
     }
 
     fun setView(view: BrowserViewMode) {
-        val current = _state.value
-        if (current.view == view) return
-        listIndex = 0
-        listOffset = 0
-        gridIndex = 0
-        gridOffset = 0
-        _state.update { it.copy(view = view, restore = ScrollRestore(view, 0, 0)) }
+        val snapshot = viewState.requestView(view) ?: return
+        _state.update { it.copy(view = snapshot.view, restore = snapshot.restore) }
         persistCurrentState()
     }
 
     fun consumeRestore() {
+        viewState.consumeRestore()
         _state.update { it.copy(restore = null) }
     }
+
+    fun currentScrollRestore(): ScrollRestore = viewState.currentRestore()
 
     fun reportScroll(
         path: String,
@@ -1204,66 +1224,32 @@ class FilesViewModel(
         persist: Boolean,
     ) {
         val current = _state.value
-        if (current.path != path || current.restore != null) return
-        if (view == BrowserViewMode.List) {
-            listIndex = index
-            listOffset = offset
-        } else {
-            gridIndex = index
-            gridOffset = offset
-        }
-        if (!persist) return
-        persistScrollJob?.cancel()
-        persistScrollJob = viewModelScope.launch {
-            delay(500)
-            persistCurrentState()
-        }
+        viewState.reportScroll(
+            isCurrent = current.path == path,
+            view = view,
+            index = index,
+            offset = offset,
+            persist = persist,
+            persistAction = { persistCurrentState() },
+        )
     }
 
-    private fun resetScrollPosition() {
-        listIndex = 0
-        listOffset = 0
-        gridIndex = 0
-        gridOffset = 0
-    }
-
-    private fun applyBrowserState(saved: BrowserState) {
-        listIndex = saved.listIndex
-        listOffset = saved.listOffset
-        gridIndex = saved.gridIndex
-        gridOffset = saved.gridOffset
-        val restore = if (saved.view == BrowserViewMode.List) {
-            ScrollRestore(saved.view, saved.listIndex, saved.listOffset)
-        } else {
-            ScrollRestore(saved.view, saved.gridIndex, saved.gridOffset)
-        }
+    private fun applyBrowserViewSnapshot(snapshot: BrowserViewSnapshot) {
         _state.update {
             it.copy(
-                sort = saved.sort,
-                order = saved.order,
-                view = saved.view,
-                restore = restore,
+                sort = snapshot.sort,
+                order = snapshot.order,
+                view = snapshot.view,
+                restore = snapshot.restore,
             )
         }
     }
 
     private fun persistCurrentState() {
-        persistScrollJob?.cancel()
         val current = _state.value
         val profile = current.profile ?: return
         val root = current.root ?: return
-        val snapshot = BrowserState(
-            sort = current.sort,
-            order = current.order,
-            view = current.view,
-            listIndex = listIndex,
-            listOffset = listOffset,
-            gridIndex = gridIndex,
-            gridOffset = gridOffset,
-        )
-        viewModelScope.launch {
-            browserStateRepository.put(profile.id, root.id, current.path, snapshot)
-        }
+        viewState.persist(profile.id, root.id, current.path)
     }
 
     fun openShare(entry: FileEntry) {
@@ -1435,6 +1421,185 @@ class FilesViewModel(
         )
     }
 
+    fun copyEntriesToLocal(
+        entries: List<FileEntry>,
+        localRootId: Long,
+        localRelativePath: String,
+        move: Boolean,
+    ) {
+        val current = _state.value
+        val profile = current.profile ?: return
+        val root = current.root ?: return
+        if (entries.isEmpty()) return
+        _state.update { it.copy(operationLoading = true, operationError = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val app = application as FileHubApplication
+                    val fs = LocalBrowserFsFactory.openLocalRoot(
+                        app,
+                        app.container.settingsStore,
+                        localRootId,
+                    ) ?: throw LocalFsException(LocalFsErrorKind.CannotOpen)
+                    val destKey = fs.keyForRelative(localRelativePath)
+                    val dest = fs.entry(destKey)
+                        ?: throw LocalFsException(LocalFsErrorKind.NotFound)
+                    if (!dest.isDir) throw LocalFsException(LocalFsErrorKind.NotDirectory)
+                    for (entry in entries) {
+                        val remoteTop = if (current.path.isEmpty()) {
+                            entry.name
+                        } else {
+                            "${current.path}/${entry.name}"
+                        }
+                        val groupId = if (move) UUID.randomUUID().toString() else null
+                        if (entry.isDir) {
+                            val plan = RemoteLocalPlan()
+                            collectRemoteLocalPlan(profile, root.id, remoteTop, "", plan, 0)
+                            val localFolder = uniqueLocalFolder(fs, dest.key, entry.name)
+                            plan.dirs.forEach { relative ->
+                                var parent = localFolder.key
+                                relative.split('/').filter { it.isNotEmpty() }.forEach { segment ->
+                                    parent = fs.ensureDir(parent, segment).key
+                                }
+                            }
+                            for (file in plan.files) {
+                                var parent = localFolder.key
+                                file.relativePath.substringBeforeLast('/', "")
+                                    .split('/')
+                                    .filter { it.isNotEmpty() }
+                                    .forEach { segment ->
+                                        parent = fs.ensureDir(parent, segment).key
+                                    }
+                                val target = fs.createFile(parent, file.name)
+                                transferRepository.enqueueLocalDownload(
+                                    profile = profile,
+                                    rootId = root.id,
+                                    remotePath = file.path,
+                                    targetUri = target.uri,
+                                    name = file.name,
+                                    size = file.size,
+                                    mimeType = file.mimeType.ifBlank { "application/octet-stream" },
+                                    mtime = file.mtime,
+                                    moveGroupId = groupId,
+                                    moveRemotePath = if (move) remoteTop else null,
+                                )
+                            }
+                            if (move && plan.files.isEmpty()) {
+                                val preview = repository.deletePreview(profile, root.id, listOf(remoteTop))
+                                repository.deleteConfirm(
+                                    profile = profile,
+                                    token = preview.token,
+                                    confirmCode = if (preview.requiresCode) preview.confirmCode else null,
+                                )
+                            }
+                        } else {
+                            val target = uniqueLocalFile(fs, dest.key, entry.name)
+                            transferRepository.enqueueLocalDownload(
+                                profile = profile,
+                                rootId = root.id,
+                                remotePath = remoteTop,
+                                targetUri = target.uri,
+                                name = target.name,
+                                size = entry.size,
+                                mimeType = entry.mimeType,
+                                mtime = entry.modified,
+                                moveGroupId = groupId,
+                                moveRemotePath = if (move) remoteTop else null,
+                            )
+                        }
+                    }
+                }
+                _state.update { it.copy(operationLoading = false, selected = selection.clear()) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _state.update {
+                    it.copy(
+                        operationLoading = false,
+                        operationError = error.localErrorMessage(application),
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun collectRemoteLocalPlan(
+        profile: ServerProfile,
+        rootId: Long,
+        dirPath: String,
+        prefix: String,
+        plan: RemoteLocalPlan,
+        depth: Int,
+    ) {
+        if (depth > 32 || plan.files.size > 5000) {
+            error(application.getString(R.string.local_files_error_too_many))
+        }
+        var cursor: String? = null
+        do {
+            val listing = repository.list(
+                profile = profile,
+                rootId = rootId,
+                path = dirPath,
+                sort = FileSort.Name,
+                order = SortOrder.Asc,
+                cursor = cursor,
+                limit = 200,
+                includeSizes = true,
+            )
+            for (entry in listing.entries) {
+                val path = joinRemotePath(dirPath, entry.name)
+                val relative = if (prefix.isEmpty()) entry.name else "$prefix/${entry.name}"
+                if (entry.isDir) {
+                    plan.dirs += relative
+                    collectRemoteLocalPlan(profile, rootId, path, relative, plan, depth + 1)
+                } else {
+                    plan.files += RemoteLocalFile(
+                        path = path,
+                        relativePath = relative,
+                        name = entry.name,
+                        size = entry.size,
+                        mtime = entry.modified,
+                        mimeType = entry.mimeType,
+                    )
+                }
+            }
+            cursor = listing.nextCursor
+        } while (cursor != null)
+    }
+
+    private fun joinRemotePath(base: String, name: String): String {
+        val a = base.trim('/')
+        val b = name.trim('/')
+        return when {
+            a.isEmpty() -> b
+            b.isEmpty() -> a
+            else -> "$a/$b"
+        }
+    }
+
+    private fun uniqueLocalFolder(fs: LocalBrowserFs, parentKey: String, base: String): LocalEntry {
+        var name = base
+        var index = 1
+        while (fs.findChild(parentKey, name) != null) {
+            name = "$base ($index)"
+            index += 1
+        }
+        return fs.createDir(parentKey, name)
+    }
+
+    private fun uniqueLocalFile(fs: LocalBrowserFs, parentKey: String, base: String): LocalEntry {
+        var name = base
+        val dot = base.lastIndexOf('.')
+        val stem = if (dot > 0) base.substring(0, dot) else base
+        val extension = if (dot > 0) base.substring(dot) else ""
+        var index = 1
+        while (fs.findChild(parentKey, name) != null) {
+            name = "$stem ($index)$extension"
+            index += 1
+        }
+        return fs.createFile(parentKey, name)
+    }
+
     fun zipEntries(entries: List<FileEntry>, name: String) {
         val current = _state.value
         val profile = current.profile ?: return
@@ -1445,7 +1610,7 @@ class FilesViewModel(
         viewModelScope.launch {
             runCatching { repository.archiveZip(profile, root.id, current.path, names, name) }
                 .onSuccess { job ->
-                    _state.update { it.copy(operationLoading = false, selected = emptySet()) }
+                    _state.update { it.copy(operationLoading = false, selected = selection.clear()) }
                     val jobId = job.jobId
                     if (jobId.isNullOrBlank()) refresh() else trackJob(profile, jobId, name)
                 }
@@ -1471,7 +1636,7 @@ class FilesViewModel(
         viewModelScope.launch {
             runCatching { repository.archiveZip(profile, root.id, current.path, names, name) }
                 .onSuccess { job ->
-                    _state.update { it.copy(operationLoading = false, selected = emptySet()) }
+                    _state.update { it.copy(operationLoading = false, selected = selection.clear()) }
                     val jobId = job.jobId
                     if (jobId.isNullOrBlank()) refresh() else trackJob(profile, jobId, name)
                 }
@@ -1541,7 +1706,7 @@ class FilesViewModel(
                     )
                 }
             }.onSuccess { job ->
-                _state.update { it.copy(operationLoading = false, selected = emptySet()) }
+                _state.update { it.copy(operationLoading = false, selected = selection.clear()) }
                 val jobId = job.jobId
                 if (jobId.isNullOrBlank()) {
                     refresh()
@@ -1983,7 +2148,8 @@ class FilesViewModel(
         loadJob?.cancel()
         navJob?.cancel()
         cancelDirSizes()
-        resetScrollPosition()
+        selection.clear()
+        viewState.resetScroll()
         _state.value = FileBrowserState()
     }
 
@@ -1992,7 +2158,8 @@ class FilesViewModel(
         loadJob?.cancel()
         navJob?.cancel()
         cancelDirSizes()
-        resetScrollPosition()
+        selection.clear()
+        viewState.resetScroll()
         val profileId = _state.value.profile?.id
         if (profileId != null) thumbnailLoaderFactory.close(profileId)
         activeToken = null
@@ -2008,7 +2175,7 @@ class FilesViewModel(
         viewModelScope.launch {
             runCatching { block(profile, root) }
                 .onSuccess {
-                    _state.update { it.copy(operationLoading = false, selected = emptySet()) }
+                    _state.update { it.copy(operationLoading = false, selected = selection.clear()) }
                     refresh()
                 }
                 .onFailure { error ->

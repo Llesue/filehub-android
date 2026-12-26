@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -110,7 +111,8 @@ fun SearchScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .imePadding(),
     ) {
         Row(
             modifier = Modifier
@@ -124,27 +126,13 @@ fun SearchScreen(
                     contentDescription = stringResource(R.string.common_back),
                 )
             }
-            OutlinedTextField(
+            BrowserSearchField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier
-                    .weight(1f)
-                    .focusRequester(focusRequester),
-                placeholder = { Text(stringResource(R.string.search_hint)) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(
-                                Icons.Filled.Close,
-                                contentDescription = stringResource(R.string.search_clear),
-                            )
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(20.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                onClear = { query = "" },
+                placeholder = stringResource(R.string.search_hint),
+                modifier = Modifier.weight(1f),
+                focusRequester = focusRequester,
                 keyboardActions = KeyboardActions(
                     onSearch = {
                         viewModel.search(query)
@@ -240,6 +228,11 @@ fun SearchScreen(
             }
         }
 
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+        ) {
         when {
             state.error != null -> CenterHint(state.error.orEmpty())
             !state.searched && query.isBlank() -> CenterHint(stringResource(R.string.search_min_chars))
@@ -291,6 +284,8 @@ fun SearchScreen(
                     }
                 }
             }
+        }
+
         }
 
         if (state.selected.isNotEmpty()) {

@@ -64,6 +64,8 @@ class SearchViewModel(
     private val _state = MutableStateFlow(SearchState())
     val state: StateFlow<SearchState> = _state.asStateFlow()
 
+    private val selection = BrowserSelectionController()
+
     private var job: Job? = null
 
     fun setScope(rootId: Long?, path: String = "") {
@@ -137,7 +139,7 @@ class SearchViewModel(
                         fallbackReason = page.fallbackReason,
                         loading = false,
                         error = null,
-                        selected = emptySet(),
+                        selected = selection.clear(),
                     )
                 }
                 if (page.results.isEmpty()) checkIndex()
@@ -204,20 +206,20 @@ class SearchViewModel(
     }
 
     fun toggleSelection(result: SearchResult) {
-        _state.update {
-            val key = it.key(result)
-            val next = it.selected.toMutableSet()
-            if (!next.add(key)) next.remove(key)
-            it.copy(selected = next)
-        }
+        val current = _state.value
+        val next = selection.toggle(current.key(result))
+        _state.update { it.copy(selected = next) }
     }
 
     fun clearSelection() {
-        _state.update { it.copy(selected = emptySet()) }
+        val next = selection.clear()
+        _state.update { it.copy(selected = next) }
     }
 
     fun selectAll() {
-        _state.update { it.copy(selected = it.results.map(it::key).toSet()) }
+        val current = _state.value
+        val next = selection.selectAll(current.results.map(current::key))
+        _state.update { it.copy(selected = next) }
     }
 
     fun selectedResults(): List<SearchResult> {
@@ -313,7 +315,7 @@ class SearchViewModel(
                 it.copy(
                     actionLoading = false,
                     deleteOpen = false,
-                    selected = emptySet(),
+                    selected = selection.clear(),
                 )
             }
             search(_state.value.query)
@@ -404,6 +406,7 @@ class SearchViewModel(
     fun reset() {
         job?.cancel()
         pendingDeletes = emptyList()
+        selection.clear()
         _state.value = SearchState()
     }
 

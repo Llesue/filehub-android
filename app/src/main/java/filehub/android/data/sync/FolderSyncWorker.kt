@@ -32,91 +32,209 @@ class FolderSyncWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
 
+    private fun inputTaskId(): String =
+        inputData.getString("taskId")?.takeIf { it.isNotBlank() }
+            ?: inputData.getString("profileId")?.takeIf { it.isNotBlank() }
+                ?.let(::legacyFolderTaskId)
+                .orEmpty()
+
+    private fun taskLabel(config: FolderSyncConfigEntity): String =
+        config.name.ifBlank { config.localName.ifBlank { config.rootAlias } }
+
     override suspend fun getForegroundInfo(): ForegroundInfo {
-        val profileId = inputData.getString("profileId").orEmpty()
+        val taskId = inputTaskId()
         val config = (applicationContext as FileHubApplication)
-            .container.folderSyncRepository.config(profileId)
+            .container.folderSyncRepository.task(taskId)
+        val profileId = config?.profileId.orEmpty()
         return FolderSyncNotifications.foregroundInfo(
             applicationContext,
             SyncNotificationState(
                 phase = SyncPhase.PREPARING,
                 serverName = config?.serverName.orEmpty(),
-                        modeLabel = config?.let { modeLabel(it) },
+                taskName = config?.let(::taskLabel).orEmpty(),
+                modeLabel = config?.let { modeLabel(it) },
             ),
             profileId,
+            taskId,
         )
     }
 
     override suspend fun doWork(): Result {
-        val profileId = inputData.getString("profileId") ?: return Result.success()
+        val taskId = inputTaskId()
+        if (taskId.isBlank()) return Result.success()
         val trigger = inputData.getString("trigger") ?: "periodic"
         val forceFullScan = inputData.getBoolean("fullScan", false)
         val repo = (applicationContext as FileHubApplication).container.folderSyncRepository
+        val initialConfig = repo.task(taskId) ?: return Result.success()
+        val profileId = initialConfig.profileId
 
-        val own = SyncLocks.folder(profileId)
-        if (!own.tryLock()) return Result.success()
-        return try {
-            val shared = SyncLocks.shared(profileId)
-            if (shared.isLocked) {
-                val queued = repo.runs.begin(
-                    profileId,
-                    SyncRunKind.FOLDER,
-                    trigger,
-                    phase = SyncPhase.QUEUED,
-                )
-                repo.runs.progress(queued, blockReason = SyncBlockReason.ANOTHER_RUN)
-                val config = repo.config(profileId)
-                FolderSyncNotifications.update(
-                    applicationContext,
-                    SyncNotificationState(
-                        phase = SyncPhase.QUEUED,
-                        serverName = config?.serverName.orEmpty(),
-                        modeLabel = config?.let { modeLabel(it) },
-                        blockReason = SyncBlockReason.ANOTHER_RUN,
-                    ),
-                    profileId,
-                )
-            }
-            try {
-                shared.withLock { runSync(profileId, trigger, forceFullScan) }
+        val own = SyncLocks.folder(taskId)
+        if (trigger == "batch") {
+            // A continuation must not be dropped if another worker for the same task
+            // is finishing; wait for it and then verify the run id.
+            return try {
+                own.withLock {
+                    runWithSharedLock(
+                        taskId,
+                        trigger,
+                        forceFullScan,
+                        repo,
+                        profileId,
+                        initialConfig,
+                    )
+                }
             } catch (error: CancellationException) {
-                withContext(NonCancellable) { finalizeCancelled(profileId) }
+                withContext(NonCancellable) { finalizeCancelled(taskId) }
                 throw error
             }
+        }
+        if (!own.tryLock()) return Result.success()
+        return try {
+            runWithSharedLock(
+                taskId,
+                trigger,
+                forceFullScan,
+                repo,
+                profileId,
+                initialConfig,
+            )
+        } catch (error: CancellationException) {
+            withContext(NonCancellable) { finalizeCancelled(taskId) }
+            throw error
         } finally {
             own.unlock()
         }
     }
 
-    private suspend fun runSync(
+    private suspend fun runWithSharedLock(
+        taskId: String,
+        trigger: String,
+        forceFullScan: Boolean,
+        repo: FolderSyncRepository,
         profileId: String,
+        initialConfig: FolderSyncConfigEntity,
+    ): Result {
+        val shared = SyncLocks.shared(profileId)
+        if (shared.isLocked && trigger != "batch") {
+            val queued = repo.runs.begin(
+                profileId,
+                SyncRunKind.FOLDER,
+                trigger,
+                phase = SyncPhase.QUEUED,
+                taskId = taskId,
+            )
+            repo.runs.progress(queued, blockReason = SyncBlockReason.ANOTHER_RUN)
+            FolderSyncNotifications.update(
+                applicationContext,
+                SyncNotificationState(
+                    phase = SyncPhase.QUEUED,
+                    serverName = initialConfig.serverName,
+                    taskName = taskLabel(initialConfig),
+                    modeLabel = modeLabel(initialConfig),
+                    blockReason = SyncBlockReason.ANOTHER_RUN,
+                ),
+                profileId,
+                taskId,
+            )
+        }
+        return shared.withLock { runSync(taskId, trigger, forceFullScan) }
+    }
+
+    private suspend fun runSync(
+        taskId: String,
         trigger: String,
         forceFullScan: Boolean,
     ): Result {
         val app = applicationContext as FileHubApplication
         val repo = app.container.folderSyncRepository
-        val config = repo.config(profileId) ?: return Result.success()
+        val config = repo.task(taskId) ?: return Result.success()
+        val profileId = config.profileId
+        val continuationRunId = if (trigger == "batch") {
+            inputData.getString("runId")?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        if (trigger == "batch" && continuationRunId == null) return Result.success()
         if (!config.enabled) {
-            repo.runs.current(profileId, SyncRunKind.FOLDER)?.let { run ->
+            repo.runs.current(profileId, SyncRunKind.FOLDER, taskId)?.let { run ->
                 if (run.syncPhase.isActive) {
                     repo.runs.finish(run, SyncPhase.CANCELLED, SyncCancelReason.CONFIG_CHANGED)
                 }
             }
-            FolderSyncNotifications.cancel(applicationContext, profileId)
+            FolderSyncNotifications.cancel(applicationContext, taskId)
             return Result.success()
         }
 
-        val run = repo.runs.begin(profileId, SyncRunKind.FOLDER, trigger)
-        repo.logs.log(
+        val continuationRun = if (continuationRunId != null) {
+            val current = repo.runs.current(profileId, SyncRunKind.FOLDER, taskId)
+            if (current == null || current.runId != continuationRunId) return Result.success()
+            if (current.stopRequested || current.cancelRequested ||
+                current.syncPhase == SyncPhase.STOPPING ||
+                current.syncPhase == SyncPhase.CANCELLING
+            ) {
+                val cancel = current.cancelRequested ||
+                    current.syncPhase == SyncPhase.CANCELLING
+                return finishInterrupted(
+                    repo,
+                    current,
+                    config,
+                    if (cancel) SyncPhase.CANCELLED else SyncPhase.STOPPED,
+                    if (cancel) SyncCancelReason.USER_CANCEL else SyncCancelReason.USER_STOP,
+                    current.succeeded,
+                    current.failed,
+                    current.conflicts,
+                    current.created,
+                    current.updated,
+                    current.deleted,
+                    current.bytesDone,
+                    uploaded = current.uploaded,
+                    downloaded = current.downloaded,
+                    skippedFiles = current.skipped,
+                )
+            }
+            if (current.syncPhase != SyncPhase.CONTINUING) return Result.success()
+            current
+        } else {
+            null
+        }
+        val continuation = continuationRun != null
+        val cursor = if (continuation) inputData.getString("cursor").orEmpty() else ""
+        val run = continuationRun ?: repo.runs.begin(
             profileId,
             SyncRunKind.FOLDER,
-            applicationContext.getString(
-                R.string.sync_log_started,
-                SyncText.trigger(applicationContext, trigger),
-                "${config.rootAlias}:${config.remotePath}",
-            ),
-            SyncLogStore.LEVEL_START,
+            trigger,
+            taskId = taskId,
         )
+        if (!continuation) {
+            repo.logs.log(
+                profileId,
+                SyncRunKind.FOLDER,
+                applicationContext.getString(
+                    R.string.sync_log_started,
+                    SyncText.trigger(applicationContext, trigger),
+                    "${config.rootAlias}:${config.remotePath}",
+                ),
+                SyncLogStore.LEVEL_START, taskId = taskId
+            )
+        } else if (targetChanged(repo, config)) {
+            return finishInterrupted(
+                repo,
+                run,
+                config,
+                SyncPhase.CANCELLED,
+                SyncCancelReason.TARGET_CHANGED,
+                run.succeeded,
+                run.failed,
+                run.conflicts,
+                run.created,
+                run.updated,
+                run.deleted,
+                run.bytesDone,
+                uploaded = run.uploaded,
+                downloaded = run.downloaded,
+                skippedFiles = run.skipped,
+            )
+        }
 
         if (config.deleteSync && photoTargetOverlaps(profileId, config)) {
             return finishFailed(
@@ -139,6 +257,28 @@ class FolderSyncWorker(
                 retry = false,
             )
         }
+        if (LocalFolderAccess.normalize(config.localAccess) == LocalFolderAccess.FILE &&
+            !LocalFolderAccess.hasFileAccess(applicationContext)
+        ) {
+            return finishFailed(
+                repo,
+                run,
+                config,
+                applicationContext.getString(R.string.folder_sync_error_local_permission),
+                SyncBlockReason.LOCAL_PERMISSION,
+                retry = false,
+            )
+        }
+        val localFs = runCatching { LocalFolderFs.open(applicationContext, config) }.getOrElse { error ->
+            return finishFailed(
+                repo,
+                run,
+                config,
+                error.message ?: applicationContext.getString(R.string.folder_sync_error_no_local),
+                SyncBlockReason.NO_LOCAL_FOLDER,
+                retry = false,
+            )
+        }
 
         try {
             setForeground(
@@ -147,9 +287,11 @@ class FolderSyncWorker(
                     SyncNotificationState(
                         phase = SyncPhase.PREPARING,
                         serverName = config.serverName,
-                modeLabel = modeLabel(config),
+                        taskName = taskLabel(config),
+                        modeLabel = modeLabel(config),
                     ),
                     profileId,
+                    taskId,
                 ),
             )
         } catch (error: CancellationException) {
@@ -160,7 +302,7 @@ class FolderSyncWorker(
                 profileId,
                 SyncRunKind.FOLDER,
                 applicationContext.getString(R.string.sync_log_foreground_failed),
-                SyncLogStore.LEVEL_WARN,
+                SyncLogStore.LEVEL_WARN, taskId = taskId
             )
         }
 
@@ -251,7 +393,7 @@ class FolderSyncWorker(
             }
             try {
                 withContext(Dispatchers.IO) {
-                    SafScanner.scan(applicationContext, Uri.parse(config.localTreeUri))
+                    localFs.scan()
                 }
             } finally {
                 heartbeat.cancel()
@@ -272,14 +414,14 @@ class FolderSyncWorker(
                 profileId,
                 SyncRunKind.FOLDER,
                 applicationContext.getString(R.string.sync_log_incomplete_scan, "local"),
-                SyncLogStore.LEVEL_WARN,
+                SyncLogStore.LEVEL_WARN, taskId = taskId
             )
         }
         val localFiles = localScan.nodes.filterNot { it.isDir }.associateBy { it.relativePath }
         repo.logs.log(
             profileId,
             SyncRunKind.FOLDER,
-            applicationContext.getString(R.string.sync_log_scan_local, localFiles.size),
+            applicationContext.getString(R.string.sync_log_scan_local, localFiles.size), taskId = taskId
         )
         val mediaExtensions = setOf(
             "jpg", "jpeg", "png", "heic", "heif", "webp", "dng",
@@ -293,7 +435,7 @@ class FolderSyncWorker(
                 profileId,
                 SyncRunKind.FOLDER,
                 applicationContext.getString(R.string.folder_sync_location_log),
-                SyncLogStore.LEVEL_WARN,
+                SyncLogStore.LEVEL_WARN, taskId = taskId
             )
         }
 
@@ -313,19 +455,21 @@ class FolderSyncWorker(
                 profileId,
                 SyncRunKind.FOLDER,
                 applicationContext.getString(R.string.sync_log_incomplete_scan, "remote"),
-                SyncLogStore.LEVEL_WARN,
+                SyncLogStore.LEVEL_WARN, taskId = taskId
             )
         }
         val allowDeletes = localScan.complete && remoteScan.complete
         if (fullScan && allowDeletes) {
-            repo.updateLastFullScan(profileId, scanStartedAt)
+            repo.updateLastFullScan(taskId, scanStartedAt)
         }
         val remoteFiles = remoteScan.nodes.filterNot { it.value.isDir }.mapValues { it.value }
-        val entries = repo.entries(profileId).associateBy { it.relativePath }.toMutableMap()
-        val paths = (localFiles.keys + remoteFiles.keys + entries.keys).toSortedSet()
-        val bytesTotal = paths.sumOf { path ->
-            maxOf(localFiles[path]?.size ?: 0, remoteFiles[path]?.size ?: 0)
-        }
+        val entries = repo.entries(taskId).associateBy { it.relativePath }.toMutableMap()
+        val paths = folderSyncCandidatePaths(
+            mode = config.mode,
+            localPaths = localFiles.keys,
+            remotePaths = remoteFiles.keys,
+            entryPaths = entries.keys,
+        )
         val localHashes = mutableMapOf<String, String>()
         val localVersions = mutableMapOf<String, Int>()
         val verifiedPaths = mutableSetOf<String>()
@@ -370,8 +514,7 @@ class FolderSyncWorker(
                         if (hash != null) {
                             localHashes[path] = hash
                             if (cached == null) {
-                                repo.saveHash(
-                                    profileId,
+                                repo.saveHash(taskId,
                                     path,
                                     hash,
                                     local.size,
@@ -412,38 +555,50 @@ class FolderSyncWorker(
                 applicationContext.getString(
                     R.string.sync_log_hash_matched,
                     sameContentPaths.size,
-                ),
+                ), taskId = taskId
             )
         }
         repo.logs.log(
             profileId,
             SyncRunKind.FOLDER,
-            applicationContext.getString(R.string.sync_log_scan_remote, remoteFiles.size),
+            applicationContext.getString(R.string.sync_log_scan_remote, remoteFiles.size), taskId = taskId
         )
         if (fullScan) {
             repo.logs.log(
                 profileId,
                 SyncRunKind.FOLDER,
-                applicationContext.getString(R.string.folder_sync_full_scan_log),
+                applicationContext.getString(R.string.folder_sync_full_scan_log), taskId = taskId
             )
         }
+        val actions = paths.associateWith { path ->
+            decide(
+                config,
+                localFiles[path],
+                remoteFiles[path],
+                entries[path],
+                contentEqual = path in sameContentPaths,
+                contentVerified = path in verifiedPaths,
+                verifyContent = fullScan,
+                allowDeletes = allowDeletes,
+            )
+        }
+        val plan = folderSyncProgressPlan(
+            paths = paths,
+            actions = actions,
+            localSizes = localFiles.mapValues { it.value.size },
+            remoteSizes = remoteFiles.mapValues { it.value.size },
+        )
+        // A continuation keeps the original run totals so finished batches stay
+        // inside the same denominator instead of shrinking the bar.
+        val total = if (continuation) run.total else plan.total
+        val bytesTotal = if (continuation) run.bytesTotal else plan.bytesTotal
+
         var plannedNew = 0
         var plannedUpdated = 0
         var plannedDeleted = 0
         var plannedConflicts = 0
         paths.forEach { path ->
-            when (
-                decide(
-                    config,
-                    localFiles[path],
-                    remoteFiles[path],
-                    entries[path],
-                    contentEqual = path in sameContentPaths,
-                    contentVerified = path in verifiedPaths,
-                    verifyContent = fullScan,
-                    allowDeletes = allowDeletes,
-                )
-            ) {
+            when (actions[path]) {
                 FolderAction.UPLOAD, FolderAction.DOWNLOAD ->
                     if (entries[path] == null) plannedNew += 1 else plannedUpdated += 1
                 FolderAction.DELETE_REMOTE, FolderAction.DELETE_LOCAL -> plannedDeleted += 1
@@ -451,38 +606,122 @@ class FolderSyncWorker(
                 else -> Unit
             }
         }
-        repo.logs.log(
-            profileId,
-            SyncRunKind.FOLDER,
-            applicationContext.getString(
-                R.string.sync_log_plan,
-                plannedNew,
-                plannedUpdated,
-                plannedDeleted,
-                plannedConflicts,
-            ),
-        )
+        if (!continuation) {
+            repo.logs.log(
+                profileId,
+                SyncRunKind.FOLDER,
+                applicationContext.getString(
+                    R.string.sync_log_plan,
+                    plannedNew,
+                    plannedUpdated,
+                    plannedDeleted,
+                    plannedConflicts,
+                ), taskId = taskId
+            )
+        }
 
         repo.runs.progress(
             run,
             phase = SyncPhase.SYNCING,
-            total = paths.size,
+            total = total,
             bytesTotal = bytesTotal,
             clearCurrentItem = true,
         )
 
-        var done = 0
-        var conflicts = 0
-        var failed = 0
-        var created = 0
-        var updated = 0
-        var deleted = 0
-        var uploaded = 0
-        var downloaded = 0
-        var skippedFiles = 0
-        var bytesDone = 0L
+        return executePlannedPaths(
+            FolderSyncApply(
+                repo = repo,
+                api = api,
+                config = config,
+                run = run,
+                localFs = localFs,
+                remoteDirs = remoteDirs,
+                paths = paths,
+                cursor = cursor,
+                actions = actions,
+                localFiles = localFiles,
+                remoteFiles = remoteFiles,
+                entries = entries,
+                localHashes = localHashes,
+                localVersions = localVersions,
+                sameContentPaths = sameContentPaths,
+                verifiedPaths = verifiedPaths,
+                fullScan = fullScan,
+                allowDeletes = allowDeletes,
+                hashSupported = hashSupported,
+                uploadVerify = uploadVerify,
+                total = total,
+                bytesTotal = bytesTotal,
+                actionBytes = plan.bytesByPath,
+            ),
+        )
+    }
+
+    private data class FolderSyncApply(
+        val repo: FolderSyncRepository,
+        val api: FileHubApi,
+        val config: FolderSyncConfigEntity,
+        val run: SyncRunEntity,
+        val localFs: LocalFolderFs,
+        val remoteDirs: RemoteDirEnsurer,
+        val paths: List<String>,
+        val cursor: String,
+        val actions: Map<String, FolderAction>,
+        val localFiles: Map<String, LocalNode>,
+        val remoteFiles: Map<String, RemoteNode>,
+        val entries: MutableMap<String, FolderSyncEntryEntity>,
+        val localHashes: MutableMap<String, String>,
+        val localVersions: MutableMap<String, Int>,
+        val sameContentPaths: Set<String>,
+        val verifiedPaths: Set<String>,
+        val fullScan: Boolean,
+        val allowDeletes: Boolean,
+        val hashSupported: Boolean,
+        val uploadVerify: Boolean,
+        val total: Int,
+        val bytesTotal: Long,
+        val actionBytes: Map<String, Long>,
+    )
+
+    private suspend fun executePlannedPaths(spec: FolderSyncApply): Result {
+        val repo = spec.repo
+        val api = spec.api
+        val config = spec.config
+        val run = spec.run
+        val profileId = config.profileId
+        val taskId = config.id
+        val localFs = spec.localFs
+        val remoteDirs = spec.remoteDirs
+        val paths = spec.paths
+        val cursor = spec.cursor
+        val actions = spec.actions
+        val localFiles = spec.localFiles
+        val remoteFiles = spec.remoteFiles
+        val entries = spec.entries
+        val localHashes = spec.localHashes
+        val localVersions = spec.localVersions
+        val sameContentPaths = spec.sameContentPaths
+        val verifiedPaths = spec.verifiedPaths
+        val fullScan = spec.fullScan
+        val allowDeletes = spec.allowDeletes
+        val hashSupported = spec.hashSupported
+        val uploadVerify = spec.uploadVerify
+        val total = spec.total
+        val bytesTotal = spec.bytesTotal
+        val actionBytesMap = spec.actionBytes
+
+        var done = run.succeeded
+        var conflicts = run.conflicts
+        var failed = run.failed
+        var created = run.created
+        var updated = run.updated
+        var deleted = run.deleted
+        var uploaded = run.uploaded
+        var downloaded = run.downloaded
+        var skippedFiles = run.skipped
+        var bytesDone = run.bytesDone
         var lastNotifyAt = 0L
-        var lastNotifyBytes = 0L
+        var lastNotifyBytes = bytesDone
         var lastTickAt = System.currentTimeMillis()
         var speed = 0L
 
@@ -530,7 +769,7 @@ class FolderSyncWorker(
                 applicationContext,
                 SyncNotificationState(
                     phase = SyncPhase.SYNCING,
-                    total = paths.size,
+                    total = total,
                     processed = done + failed + conflicts,
                     failed = failed,
                     conflicts = conflicts,
@@ -539,15 +778,20 @@ class FolderSyncWorker(
                     currentItem = arrow + path,
                     speedBytesPerSecond = speed,
                     serverName = config.serverName,
-                modeLabel = modeLabel(config),
+                    taskName = taskLabel(config),
+                    modeLabel = modeLabel(config),
                 ),
                 profileId,
+                taskId,
             )
         }
 
+        val remainingPaths = folderSyncRemainingPaths(paths, cursor)
+        var lastProcessedPath: String? = null
+        var batchWorkCount = 0
         val batchStartedAt = System.currentTimeMillis()
-        for ((index, path) in paths.withIndex()) {
-            val state = repo.runs.current(profileId, SyncRunKind.FOLDER)
+        for ((index, path) in remainingPaths.withIndex()) {
+            val state = repo.runs.current(profileId, SyncRunKind.FOLDER, taskId)
             if (state == null || state.runId != run.runId || !state.syncPhase.isActive) {
                 return Result.success()
             }
@@ -566,6 +810,9 @@ class FolderSyncWorker(
                     updated,
                     deleted,
                     bytesDone,
+                    uploaded = uploaded,
+                    downloaded = downloaded,
+                    skippedFiles = skippedFiles,
                 )
             }
             if (targetChanged(repo, config)) {
@@ -582,62 +829,48 @@ class FolderSyncWorker(
                     updated,
                     deleted,
                     bytesDone,
-                )
-            }
-            if (index > 0 && (
-                    index >= BATCH_MAX_FILES ||
-                        System.currentTimeMillis() - batchStartedAt >= BATCH_WINDOW_MS
-                    )
-            ) {
-                FolderSyncScheduler.enqueueBatchContinuation(applicationContext, config)
-                return finishCompleted(
-                    repo, run, config, done, failed, conflicts, created, updated, deleted,
-                    uploaded, downloaded, skippedFiles, bytesDone,
-                    continuation = true,
+                    uploaded = uploaded,
+                    downloaded = downloaded,
+                    skippedFiles = skippedFiles,
                 )
             }
 
             val local = localFiles[path]
             val remote = remoteFiles[path]
             val entry = entries[path]
-            val contentEqual = path in sameContentPaths
-            val action = decide(
+            val action = actions[path] ?: decide(
                 config,
                 local,
                 remote,
                 entry,
-                contentEqual = contentEqual,
+                contentEqual = path in sameContentPaths,
                 contentVerified = path in verifiedPaths,
                 verifyContent = fullScan,
                 allowDeletes = allowDeletes,
             )
-            val baseBytes = bytesDone
-            val actionBytes = maxOf(local?.size ?: 0, remote?.size ?: 0)
-            try {
+            if (!action.countsAsWork()) {
                 when (action) {
                     FolderAction.REMOVE -> {
                         repo.logs.log(
                             profileId,
                             SyncRunKind.FOLDER,
-                            applicationContext.getString(R.string.sync_log_skipped, path),
+                            applicationContext.getString(R.string.sync_log_skipped, path), taskId = taskId
                         )
                         skippedFiles += 1
-                        repo.deleteEntry(profileId, path)
+                        repo.deleteEntry(taskId, path)
                         entries.remove(path)
-                        done += 1
                     }
-                    FolderAction.IGNORE -> {
+                    else -> {
                         if (local != null && remote != null) {
                             repo.saveEntry(
                                 syncedEntry(
-                                    profileId, path, local, remote, entry,
+                                    taskId, profileId, path, local, remote, entry,
                                     sha256 = localHashes[path],
                                     hashVersion = localVersions[path] ?: 0,
                                 ),
                             )
                         } else if (entry != null) {
-                            repo.updateEntry(
-                                profileId = profileId,
+                            repo.updateEntry(taskId = taskId,
                                 relativePath = path,
                                 localUri = entry.localUri,
                                 localSize = entry.localSize,
@@ -660,23 +893,57 @@ class FolderSyncWorker(
                         repo.logs.log(
                             profileId,
                             SyncRunKind.FOLDER,
-                            applicationContext.getString(R.string.sync_log_skipped, path),
+                            applicationContext.getString(R.string.sync_log_skipped, path), taskId = taskId
                         )
                         skippedFiles += 1
-                        done += 1
-                        publish(path, null, bytesDone, true, action = "skip")
+                        publish(path, null, bytesDone, false, action = "skip")
                     }
+                }
+                lastProcessedPath = path
+                continue
+            }
+
+            if (batchWorkCount > 0 && (
+                    batchWorkCount >= BATCH_MAX_FILES ||
+                        System.currentTimeMillis() - batchStartedAt >= BATCH_WINDOW_MS
+                    )
+            ) {
+                return checkpointBatch(
+                    repo = repo,
+                    run = run,
+                    config = config,
+                    done = done,
+                    failed = failed,
+                    conflicts = conflicts,
+                    created = created,
+                    updated = updated,
+                    deleted = deleted,
+                    uploaded = uploaded,
+                    downloaded = downloaded,
+                    skippedFiles = skippedFiles,
+                    bytesDone = bytesDone,
+                    total = total,
+                    bytesTotal = bytesTotal,
+                    cursor = lastProcessedPath ?: cursor,
+                )
+            }
+
+            val baseBytes = bytesDone
+            val actionBytes = actionBytesMap[path]
+                ?: action.progressBytes(local?.size, remote?.size)
+            try {
+                when (action) {
                     FolderAction.CONFLICT -> {
                         conflicts += 1
                         repo.logs.log(
                             profileId,
                             SyncRunKind.FOLDER,
                             applicationContext.getString(R.string.sync_log_conflict, path),
-                            SyncLogStore.LEVEL_WARN,
+                            SyncLogStore.LEVEL_WARN, taskId = taskId
                         )
                         repo.saveEntry(
                             conflictEntry(
-                                profileId, path, local, remote, entry,
+                                taskId, profileId, path, local, remote, entry,
                                 sha256 = localHashes[path],
                                 hashSize = local?.size ?: 0,
                                 hashMtime = local?.mtime ?: 0,
@@ -685,23 +952,22 @@ class FolderSyncWorker(
                         )
                     }
                     FolderAction.UPLOAD -> {
-                        if (local == null) continue
+                        val uploadLocal = local ?: error("local file missing for upload: $path")
                         val localVersion = localVersions[path] ?: MediaStreams.hashVersion(
                             applicationContext,
-                            Uri.parse(local.uri),
+                            Uri.parse(uploadLocal.uri),
                         )
                         localVersions[path] = localVersion
                         val localHash = if (hashSupported) {
                             localHashes[path] ?: runCatching {
-                                SyncHasher.sha256Saf(applicationContext, local.uri)
+                                SyncHasher.sha256Saf(applicationContext, uploadLocal.uri)
                             }.getOrNull()?.also { hash ->
                                 localHashes[path] = hash
-                                repo.saveHash(
-                                    profileId,
+                                repo.saveHash(taskId,
                                     path,
                                     hash,
-                                    local.size,
-                                    local.mtime,
+                                    uploadLocal.size,
+                                    uploadLocal.mtime,
                                     localVersion,
                                 )
                             }
@@ -712,7 +978,7 @@ class FolderSyncWorker(
                             api = api,
                             profileId = profileId,
                             config = config,
-                            local = local,
+                            local = uploadLocal,
                             existing = entry,
                             repo = repo,
                             remoteDirs = remoteDirs,
@@ -725,33 +991,35 @@ class FolderSyncWorker(
                             profileId,
                             SyncRunKind.FOLDER,
                             applicationContext.getString(R.string.sync_log_uploaded, path),
-                            SyncLogStore.LEVEL_SUCCESS,
+                            SyncLogStore.LEVEL_SUCCESS, taskId = taskId
                         )
                         uploaded += 1
-                        entries[path] = local.toEntry(
+                        entries[path] = uploadLocal.toEntry(
                             profileId, config, remote,
-                            sha256 = localHash, hashSize = local.size, hashMtime = local.mtime,
+                            sha256 = localHash, hashSize = uploadLocal.size,
+                            hashMtime = uploadLocal.mtime,
                             hashVersion = localVersion,
                         )
                         done += 1
                         if (entry == null) created += 1 else updated += 1
                     }
                     FolderAction.DOWNLOAD -> {
-                        if (remote == null) continue
+                        val downloadRemote = remote ?: error("remote file missing for download: $path")
                         downloadFile(
                             api = api,
                             config = config,
                             profileId = profileId,
                             path = path,
-                            remote = remote,
+                            remote = downloadRemote,
                             repo = repo,
+                            localFs = localFs,
                             onBytes = { bytes -> publish(path, "download", baseBytes + bytes, false) },
                         )
                         repo.logs.log(
                             profileId,
                             SyncRunKind.FOLDER,
                             applicationContext.getString(R.string.sync_log_downloaded, path),
-                            SyncLogStore.LEVEL_SUCCESS,
+                            SyncLogStore.LEVEL_SUCCESS, taskId = taskId
                         )
                         downloaded += 1
                         done += 1
@@ -759,7 +1027,7 @@ class FolderSyncWorker(
                     }
                     FolderAction.DELETE_REMOTE -> {
                         deleteRemote(api, config.rootId, remoteFull(config, path))
-                        repo.deleteEntry(profileId, path)
+                        repo.deleteEntry(taskId, path)
                         entries.remove(path)
                         done += 1
                         deleted += 1
@@ -767,12 +1035,12 @@ class FolderSyncWorker(
                             profileId,
                             SyncRunKind.FOLDER,
                             applicationContext.getString(R.string.sync_log_deleted, path),
-                            SyncLogStore.LEVEL_WARN,
+                            SyncLogStore.LEVEL_WARN, taskId = taskId
                         )
                     }
                     FolderAction.DELETE_LOCAL -> {
-                        local?.let { SafScanner.delete(applicationContext, it.uri) }
-                        repo.deleteEntry(profileId, path)
+                        local?.let { localFs.delete(it.uri) }
+                        repo.deleteEntry(taskId, path)
                         entries.remove(path)
                         done += 1
                         deleted += 1
@@ -780,9 +1048,10 @@ class FolderSyncWorker(
                             profileId,
                             SyncRunKind.FOLDER,
                             applicationContext.getString(R.string.sync_log_deleted, path),
-                            SyncLogStore.LEVEL_WARN,
+                            SyncLogStore.LEVEL_WARN, taskId = taskId
                         )
                     }
+                    FolderAction.IGNORE, FolderAction.REMOVE -> Unit
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -798,6 +1067,12 @@ class FolderSyncWorker(
                         failed = failed,
                         conflicts = conflicts,
                         bytesDone = baseBytes,
+                        uploaded = uploaded,
+                        downloaded = downloaded,
+                        skippedFiles = skippedFiles,
+                        created = created,
+                        updated = updated,
+                        deleted = deleted,
                     )
                 }
                 failed += 1
@@ -806,9 +1081,9 @@ class FolderSyncWorker(
                     profileId,
                     SyncRunKind.FOLDER,
                     applicationContext.getString(R.string.sync_log_failed, path, failure),
-                    SyncLogStore.LEVEL_ERROR,
+                    SyncLogStore.LEVEL_ERROR, taskId = taskId
                 )
-                val current = repo.entry(profileId, path) ?: entry ?: blankEntry(profileId, path)
+                val current = repo.entry(taskId, path) ?: entry ?: blankEntry(taskId, profileId, path)
                 repo.saveEntry(
                     current.copy(
                         status = "error",
@@ -833,6 +1108,12 @@ class FolderSyncWorker(
                         failed = failed,
                         conflicts = conflicts,
                         bytesDone = baseBytes,
+                        uploaded = uploaded,
+                        downloaded = downloaded,
+                        skippedFiles = skippedFiles,
+                        created = created,
+                        updated = updated,
+                        deleted = deleted,
                     )
                 }
             } catch (error: Exception) {
@@ -842,9 +1123,9 @@ class FolderSyncWorker(
                     profileId,
                     SyncRunKind.FOLDER,
                     applicationContext.getString(R.string.sync_log_failed, path, failure),
-                    SyncLogStore.LEVEL_ERROR,
+                    SyncLogStore.LEVEL_ERROR, taskId = taskId
                 )
-                val current = repo.entry(profileId, path) ?: entry ?: blankEntry(profileId, path)
+                val current = repo.entry(taskId, path) ?: entry ?: blankEntry(taskId, profileId, path)
                 repo.saveEntry(
                     current.copy(
                         status = "error",
@@ -854,6 +1135,8 @@ class FolderSyncWorker(
                 )
             }
             bytesDone = baseBytes + actionBytes
+            batchWorkCount += 1
+            lastProcessedPath = path
             if ((done + failed + conflicts) % 25 == 0) {
                 repo.logs.log(
                     profileId,
@@ -861,12 +1144,12 @@ class FolderSyncWorker(
                     applicationContext.getString(
                         R.string.sync_log_progress,
                         done + failed + conflicts,
-                        paths.size,
+                        total,
                         path,
-                    ),
+                    ), taskId = taskId
                 )
             }
-            publish(path, null, bytesDone, force = index == paths.size - 1)
+            publish(path, null, bytesDone, force = index == remainingPaths.lastIndex)
         }
 
         return finishCompleted(
@@ -883,6 +1166,8 @@ class FolderSyncWorker(
             downloaded,
             skippedFiles,
             bytesDone,
+            total,
+            bytesTotal,
         )
     }
 
@@ -899,6 +1184,7 @@ class FolderSyncWorker(
         hashVersion: Int,
         onBytes: suspend (Long) -> Unit,
     ) {
+        val taskId = config.id
         val uploadSha = if (verifyUpload) sha256 else null
         val parent = remoteParent(config, local.relativePath)
         remoteDirs.ensure(parent)
@@ -951,8 +1237,7 @@ class FolderSyncWorker(
             val data = readLocalChunk(local.uri, offset, length)
             api.uploadChunk(sessionId, index, data)
             received = received + index
-            repo.updateEntry(
-                profileId = profileId,
+            repo.updateEntry(taskId = taskId,
                 relativePath = local.relativePath,
                 localUri = local.uri,
                 localSize = local.size,
@@ -1006,14 +1291,11 @@ class FolderSyncWorker(
         path: String,
         remote: RemoteNode,
         repo: FolderSyncRepository,
+        localFs: LocalFolderFs,
         onBytes: suspend (Long) -> Unit,
     ) {
-        val temp = SafScanner.createTempFile(
-            applicationContext,
-            Uri.parse(config.localTreeUri),
-            path,
-            remote.mimeType,
-        ).getOrThrow()
+        val taskId = config.id
+        val tempUri = localFs.createTempFile(path, remote.mimeType).getOrThrow()
         val container = (applicationContext as FileHubApplication).container
         val (profile, token) = container
             .profileAndToken(config.profileId) ?: error(applicationContext.getString(R.string.error_unauthorized))
@@ -1040,7 +1322,7 @@ class FolderSyncWorker(
         try {
             client.newCall(Request.Builder().url(url).get().build()).execute().use { response ->
                 if (!response.isSuccessful) error("HTTP ${response.code}")
-                SafScanner.openOutput(applicationContext, temp.uri).use { output ->
+                localFs.openOutput(tempUri).use { output ->
                     response.body.byteStream().use { input ->
                         val buffer = ByteArray(DOWNLOAD_BUFFER)
                         var copied = 0L
@@ -1055,25 +1337,20 @@ class FolderSyncWorker(
                     }
                 }
             }
-            val file = SafScanner.replaceFile(
-                applicationContext,
-                Uri.parse(config.localTreeUri),
-                temp,
-                path,
-            ).getOrThrow()
-            val localMtime = file.lastModified().coerceAtLeast(0) / 1000
+            val file = localFs.replaceFile(tempUri, path, remote.mtime).getOrThrow()
             repo.saveEntry(
                 FolderSyncEntryEntity(
+                    taskId = taskId,
                     profileId = profileId,
                     relativePath = path,
-                    localUri = file.uri.toString(),
+                    localUri = file.uri,
                     localSize = remote.size,
-                    localMtime = localMtime,
+                    localMtime = file.mtime,
                     remotePath = remoteFull(config, path),
                     remoteSize = remote.size,
                     remoteMtime = remote.mtime,
                     baseLocalSize = remote.size,
-                    baseLocalMtime = localMtime,
+                    baseLocalMtime = file.mtime,
                     baseRemoteSize = remote.size,
                     baseRemoteMtime = remote.mtime,
                     hasBase = true,
@@ -1084,7 +1361,7 @@ class FolderSyncWorker(
             onBytes(remote.size)
         } catch (error: Exception) {
             // Never remove the previous local version on a failed download.
-            SafScanner.delete(applicationContext, temp.uri.toString())
+            localFs.delete(tempUri)
             throw error
         }
     }
@@ -1204,6 +1481,7 @@ class FolderSyncWorker(
         hashMtime: Long = 0,
         hashVersion: Int = 0,
     ): FolderSyncEntryEntity = FolderSyncEntryEntity(
+        taskId = config.id,
         profileId = profileId,
         relativePath = relativePath,
         localUri = uri,
@@ -1226,6 +1504,7 @@ class FolderSyncWorker(
     )
 
     private fun syncedEntry(
+        taskId: String,
         profileId: String,
         path: String,
         local: LocalNode,
@@ -1234,6 +1513,7 @@ class FolderSyncWorker(
         sha256: String? = null,
         hashVersion: Int = 0,
     ): FolderSyncEntryEntity = FolderSyncEntryEntity(
+        taskId = taskId,
         profileId = profileId,
         relativePath = path,
         localUri = local.uri,
@@ -1256,6 +1536,7 @@ class FolderSyncWorker(
     )
 
     private fun conflictEntry(
+        taskId: String,
         profileId: String,
         path: String,
         local: LocalNode?,
@@ -1266,6 +1547,7 @@ class FolderSyncWorker(
         hashMtime: Long = 0,
         hashVersion: Int = 0,
     ): FolderSyncEntryEntity = FolderSyncEntryEntity(
+        taskId = taskId,
         profileId = profileId,
         relativePath = path,
         localUri = local?.uri ?: existing?.localUri.orEmpty(),
@@ -1287,8 +1569,8 @@ class FolderSyncWorker(
         hashMtime = hashMtime,
     )
 
-    private fun blankEntry(profileId: String, path: String): FolderSyncEntryEntity =
-        FolderSyncEntryEntity(profileId = profileId, relativePath = path)
+    private fun blankEntry(taskId: String, profileId: String, path: String): FolderSyncEntryEntity =
+        FolderSyncEntryEntity(taskId = taskId, profileId = profileId, relativePath = path)
 
     private fun remoteFull(config: FolderSyncConfigEntity, path: String): String =
         join(config.remotePath, path)
@@ -1310,11 +1592,12 @@ class FolderSyncWorker(
         repo: FolderSyncRepository,
         config: FolderSyncConfigEntity,
     ): Boolean {
-        val current = repo.config(config.profileId) ?: return true
+        val current = repo.task(config.id) ?: return true
         return !current.enabled ||
             current.rootId != config.rootId ||
             current.remotePath.trim('/') != config.remotePath.trim('/') ||
             current.localTreeUri != config.localTreeUri ||
+            current.localAccess != config.localAccess ||
             current.mode != config.mode
     }
 
@@ -1333,6 +1616,80 @@ class FolderSyncWorker(
         )
     }
 
+    private suspend fun checkpointBatch(
+        repo: FolderSyncRepository,
+        run: SyncRunEntity,
+        config: FolderSyncConfigEntity,
+        done: Int,
+        failed: Int,
+        conflicts: Int,
+        created: Int,
+        updated: Int,
+        deleted: Int,
+        uploaded: Int,
+        downloaded: Int,
+        skippedFiles: Int,
+        bytesDone: Long,
+        total: Int,
+        bytesTotal: Long,
+        cursor: String,
+    ): Result {
+        val taskId = config.id
+        val processed = done + failed + conflicts
+        repo.runs.progress(
+            run,
+            phase = SyncPhase.CONTINUING,
+            total = total,
+            bytesTotal = bytesTotal,
+            processed = processed,
+            succeeded = done,
+            uploaded = uploaded,
+            downloaded = downloaded,
+            skipped = skippedFiles,
+            failed = failed,
+            conflicts = conflicts,
+            created = created,
+            updated = updated,
+            deleted = deleted,
+            bytesDone = bytesDone,
+            clearCurrentItem = true,
+            clearBlockReason = true,
+        )
+        repo.logs.log(
+            config.profileId,
+            SyncRunKind.FOLDER,
+            applicationContext.getString(
+                R.string.sync_log_batch_checkpoint,
+                processed,
+            ),
+            SyncLogStore.LEVEL_START, taskId = taskId
+        )
+        FolderSyncNotifications.update(
+            applicationContext,
+            SyncNotificationState(
+                phase = SyncPhase.CONTINUING,
+                total = total,
+                processed = processed,
+                failed = failed,
+                conflicts = conflicts,
+                bytesTotal = bytesTotal,
+                bytesDone = bytesDone,
+                serverName = config.serverName,
+                taskName = taskLabel(config),
+                modeLabel = modeLabel(config),
+            ),
+            config.profileId,
+            taskId,
+        )
+        FolderSyncScheduler.enqueueBatchContinuation(
+            applicationContext,
+            config,
+            run.runId,
+            cursor,
+        )
+        return Result.success()
+    }
+
     private suspend fun finishCompleted(
         repo: FolderSyncRepository,
         run: SyncRunEntity,
@@ -1347,10 +1704,19 @@ class FolderSyncWorker(
         downloaded: Int,
         skippedFiles: Int,
         bytesDone: Long,
-        continuation: Boolean = false,
+        total: Int,
+        bytesTotal: Long,
     ): Result {
+        val taskId = config.id
+        val processed = done + failed + conflicts
+        val finalTotal = total.takeIf { it > 0 } ?: processed
+        val finalBytesDone = if (total > 0) bytesTotal else bytesDone
         val result = buildString {
-            append(applicationContext.getString(R.string.folder_sync_result, done, done + failed + conflicts))
+            append(applicationContext.getString(R.string.folder_sync_result, done, processed))
+            if (skippedFiles > 0) {
+                append(" · ")
+                append(applicationContext.getString(R.string.sync_counts_skipped, skippedFiles))
+            }
             if (conflicts > 0) {
                 append(" · ")
                 append(applicationContext.getString(R.string.folder_sync_conflicts_count, conflicts))
@@ -1361,25 +1727,13 @@ class FolderSyncWorker(
         } else {
             null
         }
-        if (continuation) {
-            repo.logs.log(
-                config.profileId,
-                SyncRunKind.FOLDER,
-                applicationContext.getString(
-                    R.string.sync_log_batch_checkpoint,
-                    done + failed + conflicts,
-                ),
-                SyncLogStore.LEVEL_START,
-            )
-        }
-        repo.updateOutcome(config.profileId, now(), result, error)
-        val total = run.total.takeIf { it > 0 } ?: (done + failed + conflicts)
+        repo.updateOutcome(config.id, now(), result, error)
         val brief = buildList {
             add(
                 applicationContext.getString(
                     R.string.sync_brief_total,
-                    total,
-                    android.text.format.Formatter.formatShortFileSize(applicationContext, bytesDone),
+                    finalTotal,
+                    android.text.format.Formatter.formatShortFileSize(applicationContext, finalBytesDone),
                 ),
             )
             add(applicationContext.getString(R.string.sync_brief_duration, durationText(run.startedAt)))
@@ -1398,9 +1752,6 @@ class FolderSyncWorker(
             if (failed > 0) {
                 add(applicationContext.getString(R.string.sync_brief_failed, failed))
             }
-            if (continuation) {
-                add(applicationContext.getString(R.string.sync_batch_progress, done + failed + conflicts))
-            }
         }.joinToString("\n")
         repo.logs.log(
             config.profileId,
@@ -1410,16 +1761,17 @@ class FolderSyncWorker(
                 failed > 0 -> SyncLogStore.LEVEL_ERROR
                 conflicts > 0 -> SyncLogStore.LEVEL_WARN
                 else -> SyncLogStore.LEVEL_SUCCESS
-            },
+            }, taskId = taskId
         )
         val phase = when {
             failed > 0 -> SyncPhase.PARTIAL
+            conflicts > 0 -> SyncPhase.CONFLICTS_PENDING
             else -> SyncPhase.COMPLETED
         }
         repo.runs.finish(
             run,
-            phase = if (conflicts > 0 && failed == 0) SyncPhase.CONFLICTS_PENDING else phase,
-            processed = done + failed + conflicts,
+            phase = phase,
+            processed = processed,
             succeeded = done,
             uploaded = uploaded,
             downloaded = downloaded,
@@ -1429,27 +1781,25 @@ class FolderSyncWorker(
             created = created,
             updated = updated,
             deleted = deleted,
-            bytesDone = bytesDone,
+            bytesDone = finalBytesDone,
         )
         FolderSyncNotifications.finished(
             applicationContext,
             SyncNotificationState(
-                phase = if (conflicts > 0 && failed == 0) {
-                    SyncPhase.CONFLICTS_PENDING
-                } else {
-                    phase
-                },
-                total = done + failed + conflicts,
-                processed = done + failed + conflicts,
+                phase = phase,
+                total = finalTotal,
+                processed = processed,
                 failed = failed,
                 conflicts = conflicts,
-                bytesTotal = bytesDone,
-                bytesDone = bytesDone,
+                bytesTotal = finalBytesDone,
+                bytesDone = finalBytesDone,
                 serverName = config.serverName,
+                taskName = taskLabel(config),
                 modeLabel = modeLabel(config),
                 summary = result,
             ),
             config.profileId,
+            taskId,
         )
         return Result.success()
     }
@@ -1467,7 +1817,11 @@ class FolderSyncWorker(
         updated: Int,
         deleted: Int,
         bytesDone: Long,
+        uploaded: Int,
+        downloaded: Int,
+        skippedFiles: Int,
     ): Result {
+        val taskId = config.id
         repo.logs.log(
             config.profileId,
             SyncRunKind.FOLDER,
@@ -1479,7 +1833,7 @@ class FolderSyncWorker(
                 },
                 SyncText.cancelReason(applicationContext, reason),
             ),
-            SyncLogStore.LEVEL_WARN,
+            SyncLogStore.LEVEL_WARN, taskId = taskId
         )
         repo.runs.finish(
             run,
@@ -1487,6 +1841,9 @@ class FolderSyncWorker(
             reason = reason,
             processed = done + failed + conflicts,
             succeeded = done,
+            uploaded = uploaded,
+            downloaded = downloaded,
+            skipped = skippedFiles,
             failed = failed,
             conflicts = conflicts,
             created = created,
@@ -1505,6 +1862,7 @@ class FolderSyncWorker(
                 bytesTotal = bytesDone,
                 bytesDone = bytesDone,
                 serverName = config.serverName,
+                taskName = taskLabel(config),
                 modeLabel = modeLabel(config),
                 summary = applicationContext.getString(
                     when (phase) {
@@ -1515,6 +1873,7 @@ class FolderSyncWorker(
                 ),
             ),
             config.profileId,
+            taskId,
         )
         return Result.success()
     }
@@ -1551,21 +1910,28 @@ class FolderSyncWorker(
         reason: SyncBlockReason,
         retry: Boolean = true,
         disable: Boolean = false,
-        done: Int = 0,
-        failed: Int = 0,
-        conflicts: Int = 0,
-        bytesDone: Long = 0,
+        done: Int = run.succeeded,
+        failed: Int = run.failed,
+        conflicts: Int = run.conflicts,
+        bytesDone: Long = run.bytesDone,
+        uploaded: Int? = null,
+        downloaded: Int? = null,
+        skippedFiles: Int? = null,
+        created: Int? = null,
+        updated: Int? = null,
+        deleted: Int? = null,
     ): Result {
-        repo.updateOutcome(config.profileId, now(), null, message)
+        val taskId = config.id
+        repo.updateOutcome(config.id, now(), null, message)
         repo.logs.log(
             config.profileId,
             SyncRunKind.FOLDER,
             applicationContext.getString(R.string.sync_log_error, message),
-            SyncLogStore.LEVEL_ERROR,
+            SyncLogStore.LEVEL_ERROR, taskId = taskId
         )
         if (disable) {
-            repo.setEnabledColumn(config.profileId, false)
-            FolderSyncScheduler.cancelAll(applicationContext, config.profileId)
+            repo.setEnabledColumn(config.id, false)
+            FolderSyncScheduler.cancelAll(applicationContext, config.id)
         }
         repo.runs.finish(
             run,
@@ -1573,29 +1939,45 @@ class FolderSyncWorker(
             blockReason = reason,
             processed = done + failed + conflicts,
             succeeded = done,
+            uploaded = uploaded,
+            downloaded = downloaded,
+            skipped = skippedFiles,
             failed = failed,
             conflicts = conflicts,
+            created = created,
+            updated = updated,
+            deleted = deleted,
             bytesDone = bytesDone,
         )
         FolderSyncNotifications.finished(
             applicationContext,
             SyncNotificationState(
                 phase = SyncPhase.FAILED,
+                total = run.total,
+                processed = done + failed + conflicts,
                 failed = failed,
                 conflicts = conflicts,
+                bytesTotal = run.bytesTotal,
+                bytesDone = bytesDone,
                 serverName = config.serverName,
+                taskName = taskLabel(config),
                 modeLabel = modeLabel(config),
                 blockReason = reason,
                 summary = message,
             ),
             config.profileId,
+            taskId,
         )
         return if (retry) Result.retry() else Result.failure()
     }
 
-    private suspend fun finalizeCancelled(profileId: String) {
+    private suspend fun finalizeCancelled(taskId: String) {
         val repo = (applicationContext as FileHubApplication).container.folderSyncRepository
-        val run = repo.runs.current(profileId, SyncRunKind.FOLDER) ?: return
+        val config = repo.task(taskId)
+        val profileId = config?.profileId
+            ?: inputData.getString("profileId").orEmpty()
+        if (profileId.isBlank()) return
+        val run = repo.runs.current(profileId, SyncRunKind.FOLDER, taskId) ?: return
         if (!run.syncPhase.isActive) return
         val reason = when {
             run.cancelRequested -> SyncCancelReason.USER_CANCEL
@@ -1620,17 +2002,20 @@ class FolderSyncWorker(
                 SyncText.cancelReason(applicationContext, reason),
             ),
             SyncLogStore.LEVEL_WARN,
+            taskId = taskId,
         )
-        FolderSyncNotifications.cancel(applicationContext, profileId)
+        FolderSyncNotifications.cancel(applicationContext, taskId)
         FolderSyncNotifications.finished(
             applicationContext,
             SyncNotificationState(
                 phase = phase,
+                taskName = config?.let(::taskLabel).orEmpty(),
                 summary = applicationContext.getString(
                     if (phase == SyncPhase.STOPPED) R.string.sync_phase_stopped else R.string.sync_phase_cancelled,
                 ),
             ),
             profileId,
+            taskId,
         )
     }
 
