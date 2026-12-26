@@ -1,5 +1,35 @@
 # Changelog
 
+## v1.1.0 - 2026-12-26
+
+### Added
+
+- Optional local storage entry with file browsing, search, details, storage-volume switching, local copy/move, create/rename/delete, ZIP create/extract as resumable WorkManager tasks, and in-app preview for images, video, audio, PDF, text, and Markdown.
+- Recursive copy and move between phone storage and FileHub roots, plus local-to-local copy/move from the local storage browser.
+- Upload to FileHub from the Android share sheet and "Open with" in other apps, with private staging and target-folder confirmation before queueing.
+- Multiple independent folder sync tasks per server, each with its own local folder, target, mode, schedule, baseline, conflicts, logs, and WorkManager state.
+- On-demand local folder access permissions for Android 11+ all-files access, Android 8/9 legacy storage, and Android 10 legacy storage when supported; car head units without a working system tree picker fall back to direct path access.
+- Line-style icons for the root list, server roots, remote roots, and a clearer phone-shaped local storage icon.
+- Local Markdown relative images and links, Markdown outline support for setext/blockquote headings, and local text/Markdown preview editing with unsaved-change protection.
+
+### Changed
+
+- Local storage now shares the same browser behavior and tablet/landscape shells as remote roots: per-folder sorting/view/scroll memory, selection headers, list/grid cards, search, details, path bar, toolbar, and inline text/Markdown preview.
+- Tablet wide mode keeps the sidebar and right-pane document, with the Markdown outline docked when space allows and a right-side drawer otherwise; phone landscape no longer forces the outline to occupy body width.
+- Folder and photo sync batches continue in the same run with cumulative progress, stable cursors, and a "Continuing" state instead of reporting premature completion.
+- Folder sync progress counts only files participating in the chosen direction and only real upload/download/delete/conflict actions.
+- Wide-screen browser polish: single-column card rows on wide lists, responsive directory/root pickers and share cards, bottom-bar/navigation-bar insets, and IME handling on short screens.
+- The "My" page is reorganized as a workbench with sync, transfer, share, local storage, theme, language, and app-lock entry points.
+
+### Fixed
+
+- Folder sync no longer includes remote-only files in the upload progress denominator or skip count, and checkpoint batches no longer loop over the same first files or report "complete" at 7.5%.
+- Photo sync no longer drops the remaining photos after a checkpoint or repeats the same batch, and scan watermarks advance only after the whole run completes.
+- Car Android 10 no longer fails local storage and folder selection with the ROM's unsupported tree-picker screen.
+- Local image previews now switch images with a single-finger horizontal drag at normal zoom while keeping pinch zoom, double-tap zoom, and pan when enlarged.
+- Fixed wide/landscape gaps: root error/login/retry/search states, restoring directory read-only state and scroll position when navigating back, stale selection across roots, hidden-files toggle in the tablet modal, long breadcrumb scrolling, and local storage list/card style consistency.
+- Fixed local preview insets, save-failure editing state, unsaved-close confirmation, local video audio pause/resume, and PDF full-width behavior.
+
 ## v1.0.0 - 2026-12-24
 
 Development has reached expectations, so FileHub Android is leaving frequent-update mode. Issues and suggestions are still welcome.
