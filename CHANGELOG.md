@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.1.1 - 2026-12-27
+
+### Changed
+
+- Remote and local directory browsers now render through one shared component stack for headers, list/grid layouts, thumbnails, menus, empty/loading states, details, and search result cards across compact, wide, and landscape shells.
+- Pull-to-refresh now uses the Material3 indicator with a minimum visible duration, so the spinner stays on screen until refresh completes or fails.
+
+### Fixed
+
+- Folder sync delete propagation now follows the configured direction: upload deletes remote files when deleted locally, download deletes local files when deleted remotely, reverse-side deletions are ignored, and both-changed cases remain conflicts.
+- Folder sync no longer falsely blocks targets nested under a photo-sync root: overlap checks now use actual directories of selected albums, ignore disabled photo sync, and ignore entries from deselected albums, so a folder such as Download can sync bidirectionally.
+- Local storage now follows the active dark or light theme on its standalone screen, so titles, icons, and file names stay readable in dark mode.
+- Hidden local files and folders are dimmed like remote hidden entries in both list and grid views.
+- Returning to the app silently refreshes the current local or remote directory, so external additions and deletions appear without manual refresh.
+
 ## v1.1.0 - 2026-12-26
 
 ### Added

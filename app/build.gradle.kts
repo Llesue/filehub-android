@@ -27,8 +27,8 @@ android {
         applicationId = "filehub.android"
         minSdk = 26
         targetSdk = 36
-        versionCode = 46
-        versionName = "1.1.0"
+        versionCode = 54
+        versionName = "1.1.1"
 
         vectorDrawables.useSupportLibrary = true
     }
