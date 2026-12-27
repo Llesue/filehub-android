@@ -515,93 +515,23 @@ private fun SearchResultCard(
         if (isNotEmpty()) append(" · ")
         append(if (result.path.isEmpty()) "/" else "/${result.path}")
     }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .combinedClickable(
-                onClick = { if (selectionMode || selected) onToggle() else onClick() },
-                onLongClick = onToggle,
-            ),
-        shape = RoundedCornerShape(12.dp),
-        color = if (selected) {
-            MaterialTheme.colorScheme.primaryContainer
+    BrowserSearchResultCard(
+        name = result.name,
+        subtitle = subtitle,
+        meta = if (result.isDir) {
+            null
         } else {
-            MaterialTheme.colorScheme.surface
+            Formatter.formatShortFileSize(context, result.size) + " · " +
+                relativeTimeText(result.modified)
         },
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-        ),
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    painter = painterResource(fileIconRes(entry.kind)),
-                    contentDescription = null,
-                    tint = fileIconColor(entry.kind),
-                    modifier = Modifier.size(24.dp),
-                )
-                if (thumbUrl != null && imageLoader != null) {
-                    AsyncImage(
-                        model = thumbUrl,
-                        imageLoader = imageLoader,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(10.dp)),
-                    )
-                }
-            }
-            Spacer(Modifier.size(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                FileNameText(
-                    name = result.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!result.isDir) {
-                    Text(
-                        text = Formatter.formatShortFileSize(context, result.size) + " · " +
-                            relativeTimeText(result.modified),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(22.dp)
-                        .background(MaterialTheme.colorScheme.primary, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Filled.Check,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                }
-            }
-        }
-    }
+        kind = entry.kind,
+        selected = selected,
+        selectionMode = selectionMode,
+        onToggle = onToggle,
+        onClick = onClick,
+        imageModel = thumbUrl,
+        imageLoader = imageLoader,
+    )
 }
 
 @Composable

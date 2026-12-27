@@ -16,6 +16,7 @@ import filehub.android.data.local.KEY_TASK_PROGRESS
 import filehub.android.data.local.KEY_TASK_LABEL
 import androidx.work.WorkInfo
 import android.os.Build
+import android.os.SystemClock
 import android.graphics.Matrix
 import android.graphics.Bitmap
 import java.nio.charset.CodingErrorAction
@@ -248,6 +249,7 @@ data class LocalSearchResult(
 data class LocalFilesUiState(
     val ready: Boolean = false,
     val loading: Boolean = true,
+    val refreshing: Boolean = false,
     val currentKey: String = "",
     val rootLabel: String = "",
     val access: String = "",
@@ -715,11 +717,37 @@ class LocalFilesViewModel(
         }
     }
 
+    fun onResume() {
+        val current = _state.value
+        if (!current.ready) {
+            retryIfNotReady()
+            return
+        }
+        if (current.loading || current.busy || current.refreshing) return
+        refreshInternal(showIndicator = false)
+    }
+
     fun refresh() {
-        val current = fs ?: return
+        if (_state.value.busy) return
+        refreshInternal(showIndicator = true)
+    }
+
+    private fun refreshInternal(showIndicator: Boolean) {
+        if (fs == null) return
         viewModelScope.launch {
-            _state.value = _state.value.copy(loading = true, error = null)
+            val startedAt = SystemClock.elapsedRealtime()
+            _state.value = if (showIndicator) {
+                _state.value.copy(refreshing = true, error = null)
+            } else {
+                _state.value.copy(error = null)
+            }
             loadCurrent()
+            if (showIndicator) {
+                val remaining = MIN_REFRESH_VISIBLE_MS -
+                    (SystemClock.elapsedRealtime() - startedAt)
+                if (remaining > 0) delay(remaining)
+                _state.value = _state.value.copy(refreshing = false)
+            }
         }
     }
 

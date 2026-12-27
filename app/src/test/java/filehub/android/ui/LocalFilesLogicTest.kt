@@ -32,6 +32,13 @@ class LocalFilesLogicTest {
     )
 
     @Test
+    fun hiddenEntriesAreDerivedFromLeadingDot() {
+        assertTrue(entry(".CMRcs", dir = true).hidden)
+        assertTrue(entry(".nomedia").hidden)
+        assertFalse(entry("Download", dir = true).hidden)
+    }
+
+    @Test
     fun sortsFoldersFirstAndFlipsFileOrder() {
         val folder = entry("z-folder", dir = true)
         val small = entry("b.txt", size = 10, modified = 200)

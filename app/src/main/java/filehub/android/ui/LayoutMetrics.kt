@@ -35,5 +35,9 @@ internal fun usesLightboxBackdrop(tabletMode: Boolean, sdkInt: Int): Boolean =
 internal fun fileGridColumns(widthDp: Float): Int =
     (widthDp / 180f).toInt().coerceIn(2, 6)
 
+/** Both remote and local browsers use this column rule in every shell. */
+internal fun browserGridColumns(widthDp: Float, columnMode: Boolean): Int =
+    if (columnMode) 3 else fileGridColumns(widthDp)
+
 internal fun rootGridColumns(widthDp: Float): Int =
     if (widthDp < 600f) 1 else (widthDp / 300f).toInt().coerceIn(2, 4)

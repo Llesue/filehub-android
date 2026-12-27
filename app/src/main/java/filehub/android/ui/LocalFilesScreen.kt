@@ -167,7 +167,7 @@ fun LocalFilesScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) viewModel.retryIfNotReady()
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.onResume()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -228,10 +228,15 @@ fun LocalFilesScreen(
 
     var createSheet by remember { mutableStateOf(false) }
     var moreSheet by remember { mutableStateOf(false) }
+    var contextKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.currentKey, state.view) {
+        contextKey = null
+    }
     var newFolder by remember { mutableStateOf(false) }
     var newFile by remember { mutableStateOf(false) }
     var renameEntry by remember { mutableStateOf<LocalEntry?>(null) }
     var zipDialog by remember { mutableStateOf(false) }
+    var zipTargets by remember { mutableStateOf<List<LocalEntry>?>(null) }
     var detailsEntry by remember { mutableStateOf<LocalEntry?>(null) }
     var confirmDelete by remember { mutableStateOf<List<LocalEntry>?>(null) }
     var pickPurpose by remember { mutableStateOf<LocalPickPurpose?>(null) }
@@ -414,12 +419,12 @@ fun LocalFilesScreen(
 
     BackHandler { goBack() }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .then(if (embedded) Modifier else Modifier.statusBarsPadding()),
-    ) {
+    BrowserPageSurface {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (embedded) Modifier else Modifier.statusBarsPadding()),
+        ) {
         if (embedded && selecting) {
             BrowserSelectionHeader(
                 count = state.selected.size,
@@ -455,90 +460,132 @@ fun LocalFilesScreen(
                 } else {
                     null
                 },
-            )
-        }
-        if (!embedded) Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 4.dp, end = 8.dp, top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (selecting) {
-                BrowserSelectionHeader(
-                    count = state.selected.size,
-                    onClose = viewModel::clearSelection,
-                    onSelectAll = viewModel::selectAll,
-                )
-            } else if (searchOpen) {
-                IconButton(
-                    onClick = {
-                        searchOpen = false
-                        searchInput = ""
-                        viewModel.clearSearch()
-                    },
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.common_back),
-                    )
-                }
-                BrowserSearchField(
-                    value = searchInput,
-                    onValueChange = { value ->
-                        searchInput = value
-                        viewModel.search(value)
-                    },
-                    onClear = {
-                        searchInput = ""
-                        viewModel.search("")
-                    },
-                    placeholder = stringResource(R.string.local_files_search_hint),
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 4.dp),
-                )
-            } else {
-                IconButton(onClick = { goBack() }) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = stringResource(R.string.common_back),
-                    )
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Box {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable(enabled = state.volumes.size > 1) {
-                                    volumeMenu = true
-                                }
-                                .padding(end = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_storage),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.size(6.dp))
-                            Text(
-                                text = stringResource(R.string.local_storage_title),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (state.volumes.size > 1) {
+                trailing = if (state.volumes.size > 1) {
+                    {
+                        Box {
+                            IconButton(
+                                onClick = { volumeMenu = true },
+                                enabled = !state.busy,
+                            ) {
                                 Icon(
-                                    Icons.Filled.KeyboardArrowDown,
+                                    painter = painterResource(R.drawable.ic_storage),
                                     contentDescription = stringResource(R.string.local_storage_volume),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
+                            DropdownMenu(
+                                expanded = volumeMenu,
+                                onDismissRequest = { volumeMenu = false },
+                            ) {
+                                state.volumes.forEach { volume ->
+                                    CompactDropdownMenuItem(
+                                        text = { Text(volume.label) },
+                                        onClick = {
+                                            volumeMenu = false
+                                            viewModel.switchVolume(volume.rootId)
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_storage),
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        },
+                                        trailingIcon = if (volume.rootId == state.volumeRootId) {
+                                            {
+                                                Icon(
+                                                    Icons.Filled.Check,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                }
+                            }
                         }
+                    }
+                } else {
+                    null
+                },
+            )
+        }
+        if (!embedded) {
+            if (searchOpen) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp, end = 8.dp, top = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = {
+                            searchOpen = false
+                            searchInput = ""
+                            viewModel.clearSearch()
+                        },
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.common_back),
+                        )
+                    }
+                    BrowserSearchField(
+                        value = searchInput,
+                        onValueChange = { value ->
+                            searchInput = value
+                            viewModel.search(value)
+                        },
+                        onClear = {
+                            searchInput = ""
+                            viewModel.search("")
+                        },
+                        placeholder = stringResource(R.string.local_files_search_hint),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 4.dp),
+                    )
+                }
+            } else {
+                BrowserCompactHeader(
+                    selectionMode = selecting,
+                    selectedCount = state.selected.size,
+                    onCloseSelection = viewModel::clearSelection,
+                    onSelectAll = viewModel::selectAll,
+                    onBack = { goBack() },
+                    title = state.volumeLabel.ifBlank {
+                        stringResource(R.string.local_storage_title)
+                    },
+                    subtitle = null,
+                    leadingIcon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_storage),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    },
+                    titleTrailing = if (state.volumes.size > 1) {
+                        {
+                            Icon(
+                                Icons.Filled.KeyboardArrowDown,
+                                contentDescription = stringResource(R.string.local_storage_volume),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    onTitleClick = if (state.volumes.size > 1) {
+                        { volumeMenu = true }
+                    } else {
+                        null
+                    },
+                    titleMenu = {
                         DropdownMenu(
                             expanded = volumeMenu,
                             onDismissRequest = { volumeMenu = false },
@@ -572,33 +619,13 @@ fun LocalFilesScreen(
                                 )
                             }
                         }
-                    }
-                    val subtitle = if (state.volumeLabel.isNotBlank()) {
-                        "${state.volumeLabel} · ${state.pathLabel}"
-                    } else {
-                        state.pathLabel
-                    }
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                IconButton(
-                    onClick = {
+                    },
+                    onSearch = {
                         viewModel.clearSelection()
                         viewModel.requestSearch()
                     },
-                ) {
-                    Icon(
-                        Icons.Filled.Search,
-                        contentDescription = stringResource(R.string.search_title),
-                    )
-                }
-                IconButton(
-                    onClick = {
+                    view = state.view,
+                    onToggleView = {
                         viewModel.setView(
                             if (state.view == BrowserViewMode.List) {
                                 BrowserViewMode.Grid
@@ -607,40 +634,16 @@ fun LocalFilesScreen(
                             },
                         )
                     },
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            if (state.view == BrowserViewMode.List) {
-                                R.drawable.ic_view_grid
-                            } else {
-                                R.drawable.ic_view_list
-                            },
-                        ),
-                        contentDescription = stringResource(
-                            if (state.view == BrowserViewMode.List) {
-                                R.string.file_view_grid
-                            } else {
-                                R.string.file_view_list
-                            },
-                        ),
-                    )
-                }
-                SortChip(
                     sort = state.sort,
                     order = state.order,
-                    remote = false,
+                    sortRemote = false,
                     onSort = viewModel::setSort,
+                    onRefresh = viewModel::refresh,
                 )
-                IconButton(onClick = viewModel::refresh) {
-                    Icon(
-                        Icons.Filled.Refresh,
-                        contentDescription = stringResource(R.string.common_refresh),
-                    )
-                }
             }
         }
 
-        if (embedded && state.ready && !searchOpen && !selecting) {
+        if (embedded && tabletMode && state.ready && !searchOpen && !selecting) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -770,94 +773,143 @@ fun LocalFilesScreen(
                         }
                     }
                 }
-                state.loading && state.entries.isEmpty() -> Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
-                }
-                state.entries.isEmpty() -> Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.local_files_empty),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                state.view == BrowserViewMode.Grid -> BoxWithConstraints(
+                state.loading && state.entries.isEmpty() -> BrowserSkeleton(state.view)
+                state.entries.isEmpty() -> BrowserEmptyState(
+                    onAction = if (!state.busy) ({ createSheet = true }) else null,
+                )
+                else -> BrowserPullRefresh(
+                    isRefreshing = state.refreshing,
+                    onRefresh = viewModel::refresh,
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    val columns = fileGridColumns(maxWidth.value)
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Fixed(columns),
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                            start = 8.dp,
-                            end = 8.dp,
-                            top = 4.dp,
-                            bottom = 96.dp,
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        gridItems(state.entries, key = { it.key }) { entry ->
-                            LocalEntryGridCard(
-                                entry = entry,
-                                selected = entry.key in state.selected,
-                                selectionMode = selecting,
-                                thumbUri = viewModel.openWithUri(entry),
-                                onClick = {
-                                    when {
-                                        selecting -> viewModel.toggleSelected(entry.key)
-                                        entry.isDir -> viewModel.open(entry)
-                                        else -> openEntry(entry)
-                                    }
-                                },
-                                onToggle = { viewModel.toggleSelected(entry.key) },
-                            )
+                    if (state.view == BrowserViewMode.Grid) {
+                        BrowserGrid(
+                            state = gridState,
+                            compact = !embedded,
+                            columnMode = columnMode,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            gridItems(state.entries, key = { it.key }) { entry ->
+                                LocalEntryGridCard(
+                                    entry = entry,
+                                    selected = entry.key in state.selected,
+                                    thumbUri = viewModel.openWithUri(entry),
+                                    onClick = {
+                                        when {
+                                            selecting -> viewModel.toggleSelected(entry.key)
+                                            entry.isDir -> viewModel.open(entry)
+                                            else -> openEntry(entry)
+                                        }
+                                    },
+                                    onToggle = { viewModel.toggleSelected(entry.key) },
+                                )
+                            }
                         }
-                    }
-                }
-                else -> LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        start = 8.dp,
-                        end = 8.dp,
-                        top = 4.dp,
-                        bottom = if (embedded) 16.dp else 96.dp,
-                    ),
-                    verticalArrangement = if (embedded) {
-                        Arrangement.spacedBy(6.dp)
                     } else {
-                        Arrangement.Top
-                    },
-                ) {
-                    items(state.entries, key = { it.key }) { entry ->
-                        LocalEntryRow(
-                            entry = entry,
-                            selected = entry.key in state.selected,
-                            selectionMode = selecting,
-                            thumbUri = viewModel.openWithUri(entry),
-                            embeddedStyle = embedded,
-                            onClick = {
-                                when {
-                                    selecting -> viewModel.toggleSelected(entry.key)
-                                    else -> openEntry(entry)
-                                }
-                            },
-                            onToggle = { viewModel.toggleSelected(entry.key) },
-                            onMore = if (embedded) {
-                                {
-                                    viewModel.selectOnly(entry.key)
-                                    moreSheet = true
-                                }
-                            } else {
-                                null
-                            },
-                        )
+                        BrowserList(
+                            state = listState,
+                            compact = !embedded,
+                            card = tabletMode,
+                        ) {
+                            items(state.entries, key = { it.key }) { entry ->
+                                LocalEntryRow(
+                                    entry = entry,
+                                    selected = entry.key in state.selected,
+                                    selectionMode = selecting,
+                                    thumbUri = viewModel.openWithUri(entry),
+                                    card = tabletMode,
+                                    onClick = {
+                                        when {
+                                            selecting -> viewModel.toggleSelected(entry.key)
+                                            else -> openEntry(entry)
+                                        }
+                                    },
+                                    onToggle = { viewModel.toggleSelected(entry.key) },
+                                    onMore = if (tabletMode) {
+                                        { contextKey = entry.key }
+                                    } else {
+                                        null
+                                    },
+                                    contextMenuExpanded = contextKey == entry.key,
+                                    onDismissContextMenu = { contextKey = null },
+                                    contextMenu = if (tabletMode) {
+                                        {
+                                            LocalEntryContextMenu(
+                                                entry = entry,
+                                                busy = state.busy,
+                                                onDetails = {
+                                                    contextKey = null
+                                                    detailsEntry = entry
+                                                },
+                                                onRename = if (entry.writable) {
+                                                    {
+                                                        contextKey = null
+                                                        renameEntry = entry
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                onOpenAsText = if (!entry.isDir &&
+                                                    detectKind(
+                                                        entry.name,
+                                                        entry.mimeType,
+                                                        false,
+                                                    ) == FileKind.File
+                                                ) {
+                                                    {
+                                                        contextKey = null
+                                                        previewForceText = true
+                                                        previewEntries = listOf(entry)
+                                                        previewEntry = entry
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                onCopyTo = {
+                                                    contextKey = null
+                                                    openPicker(
+                                                        LocalPickPurpose.Upload(
+                                                            listOf(entry),
+                                                            move = false,
+                                                        ),
+                                                        forUpload = true,
+                                                    )
+                                                },
+                                                onExtract = if (!entry.isDir &&
+                                                    entry.name.endsWith(".zip", ignoreCase = true)
+                                                ) {
+                                                    {
+                                                        contextKey = null
+                                                        viewModel.extractZip(entry)
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                onZip = if (!state.busy) {
+                                                    {
+                                                        contextKey = null
+                                                        zipTargets = listOf(entry)
+                                                        zipDialog = true
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                onDelete = if (!state.busy) {
+                                                    {
+                                                        contextKey = null
+                                                        confirmDelete = listOf(entry)
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -954,6 +1006,7 @@ fun LocalFilesScreen(
                 )
             }
         }
+        }
     }
 
     if (createSheet) {
@@ -1030,6 +1083,7 @@ fun LocalFilesScreen(
                 if (selectedEntries.isNotEmpty()) {
                     SheetAction(R.string.zip_create) {
                         moreSheet = false
+                        zipTargets = null
                         zipDialog = true
                     }
                 }
@@ -1076,10 +1130,15 @@ fun LocalFilesScreen(
             title = stringResource(R.string.zip_create),
             initialValue = "archive.zip",
             confirmLabel = stringResource(R.string.dialog_create),
-            onDismiss = { zipDialog = false },
-            onConfirm = { name ->
+            onDismiss = {
                 zipDialog = false
-                viewModel.zipEntries(selectedEntries, name)
+                zipTargets = null
+            },
+            onConfirm = { name ->
+                val targets = zipTargets ?: selectedEntries
+                zipDialog = false
+                zipTargets = null
+                viewModel.zipEntries(targets, name)
             },
         )
     }
@@ -1470,27 +1529,49 @@ private fun LocalSearchResultRow(
     thumbUri: Uri?,
     onClick: () -> Unit,
 ) {
-    BrowserFileRow(
+    val context = LocalContext.current
+    val kind = detectKind(result.entry.name, result.entry.mimeType, result.entry.isDir)
+    val videoFrame = rememberLocalVideoFrame(result.entry, thumbUri)
+    BrowserSearchResultCard(
         name = result.entry.name,
-        details = result.relativePath,
+        subtitle = result.relativePath,
+        meta = if (result.entry.isDir) {
+            null
+        } else {
+            Formatter.formatShortFileSize(context, result.entry.size) + " · " +
+                relativeTimeText(result.entry.modified)
+        },
+        kind = kind,
         selected = false,
         selectionMode = false,
-        selectOnClick = false,
-        horizontalPadding = 8.dp,
-        verticalPadding = 6.dp,
-        onEntry = onClick,
         onToggle = {},
-        leading = {
-            LocalEntryThumb(
-                entry = result.entry,
-                thumbUri = thumbUri,
-                selected = false,
-                selectionMode = false,
-                modifier = Modifier.size(48.dp),
-                iconSize = 28.dp,
-            )
-        },
+        onClick = onClick,
+        imageModel = if (kind == FileKind.Image) thumbUri else null,
+        bitmap = if (kind == FileKind.Video) videoFrame else null,
     )
+}
+
+@Composable
+private fun rememberLocalVideoFrame(entry: LocalEntry, uri: Uri?): Bitmap? {
+    val context = LocalContext.current
+    val kind = detectKind(entry.name, entry.mimeType, entry.isDir)
+    var frame by remember(entry.key, entry.modified, uri) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(kind, uri, entry.key, entry.modified) {
+        if (kind == FileKind.Video && uri != null) {
+            frame = withContext(Dispatchers.IO) {
+                runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        retriever.getFrameAtTime(0)
+                    } finally {
+                        retriever.release()
+                    }
+                }.getOrNull()
+            }
+        }
+    }
+    return frame
 }
 
 @Composable
@@ -1501,10 +1582,14 @@ private fun LocalEntryRow(
     thumbUri: Uri?,
     onClick: () -> Unit,
     onToggle: () -> Unit,
-    embeddedStyle: Boolean = false,
+    card: Boolean = false,
     onMore: (() -> Unit)? = null,
+    contextMenuExpanded: Boolean = false,
+    onDismissContextMenu: () -> Unit = {},
+    contextMenu: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val kind = detectKind(entry.name, entry.mimeType, entry.isDir)
     val details = if (entry.isDir) {
         relativeTimeText(entry.modified)
     } else {
@@ -1512,213 +1597,120 @@ private fun LocalEntryRow(
             relativeTimeText(entry.modified)
     }
     val access = if (!entry.writable) stringResource(R.string.file_read_only) else null
-    val row: @Composable () -> Unit = {
-        BrowserFileRow(
-            name = entry.name,
-            details = details,
-            selected = selected,
-            selectionMode = selectionMode,
-            accessLabel = access,
-            minHeight = if (embeddedStyle) 76.dp else 60.dp,
-            horizontalPadding = if (embeddedStyle) 16.dp else 8.dp,
-            verticalPadding = if (embeddedStyle) 8.dp else 6.dp,
-            onEntry = onClick,
-            onToggle = onToggle,
-            trailing = if (embeddedStyle && onMore != null) {
-                {
-                    IconButton(
-                        onClick = onMore,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            Icons.Filled.MoreVert,
-                            contentDescription = stringResource(R.string.file_more),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            } else {
-                null
-            },
-            leading = {
-                LocalEntryThumb(
-                    entry = entry,
-                    thumbUri = thumbUri,
-                    selected = selected,
-                    selectionMode = selectionMode,
-                    showCheckbox = embeddedStyle,
-                    onCheckboxToggle = if (embeddedStyle) onToggle else null,
-                    modifier = Modifier.size(if (embeddedStyle) 56.dp else 48.dp),
-                    iconSize = if (embeddedStyle) 32.dp else 28.dp,
-                )
-            },
-        )
-    }
-    if (embeddedStyle) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-            ),
-        ) {
-            row()
-        }
-    } else {
-        row()
-    }
+    val videoFrame = rememberLocalVideoFrame(entry, thumbUri)
+    BrowserItemRow(
+        name = entry.name,
+        details = details,
+        kind = kind,
+        selected = selected,
+        selectionMode = selectionMode,
+        onEntry = onClick,
+        onToggle = onToggle,
+        card = card,
+        imageModel = if (kind == FileKind.Image) thumbUri else null,
+        bitmap = if (kind == FileKind.Video) videoFrame else null,
+        accessLabel = access,
+        dimmed = entry.hidden,
+        onMore = onMore,
+        contextMenuExpanded = contextMenuExpanded,
+        onDismissContextMenu = onDismissContextMenu,
+        contextMenu = contextMenu,
+    )
 }
 
 @Composable
 private fun LocalEntryGridCard(
     entry: LocalEntry,
     selected: Boolean,
-    selectionMode: Boolean,
     thumbUri: Uri?,
     onClick: () -> Unit,
     onToggle: () -> Unit,
 ) {
     val context = LocalContext.current
-    val details = if (entry.isDir) {
+    val kind = detectKind(entry.name, entry.mimeType, entry.isDir)
+    val meta = if (entry.isDir) {
         relativeTimeText(entry.modified)
     } else {
         Formatter.formatShortFileSize(context, entry.size) + " · " +
             relativeTimeText(entry.modified)
     }
     val access = if (!entry.writable) stringResource(R.string.file_read_only) else null
-    val kind = detectKind(entry.name, entry.mimeType, entry.isDir)
     val baseLabel = stringResource(R.string.file_item_description, entry.name, fileKindLabel(kind))
     val label = if (access != null) "$baseLabel, $access" else baseLabel
-    BrowserFileGridCard(
+    val videoFrame = rememberLocalVideoFrame(entry, thumbUri)
+    BrowserItemGridCard(
         name = entry.name,
-        meta = details,
+        meta = meta,
+        kind = kind,
         selected = selected,
         accessLabel = access,
         contentDescription = label,
         onEntry = onClick,
         onToggle = onToggle,
-        leading = {
-            LocalEntryThumb(
-                entry = entry,
-                thumbUri = thumbUri,
-                selected = selected,
-                selectionMode = selectionMode,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1.5f),
-                iconSize = 40.dp,
-            )
-        },
+        imageModel = if (kind == FileKind.Image) thumbUri else null,
+        bitmap = if (kind == FileKind.Video) videoFrame else null,
+        dimmed = entry.hidden,
     )
 }
 
 @Composable
-private fun LocalEntryThumb(
+private fun LocalEntryContextMenu(
     entry: LocalEntry,
-    thumbUri: Uri?,
-    selected: Boolean,
-    selectionMode: Boolean,
-    modifier: Modifier = Modifier,
-    iconSize: androidx.compose.ui.unit.Dp = 28.dp,
-    showCheckbox: Boolean = false,
-    onCheckboxToggle: (() -> Unit)? = null,
+    busy: Boolean,
+    onDetails: () -> Unit,
+    onRename: (() -> Unit)?,
+    onOpenAsText: (() -> Unit)?,
+    onCopyTo: (() -> Unit)?,
+    onExtract: (() -> Unit)?,
+    onZip: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
 ) {
-    val context = LocalContext.current
-    val kind = detectKind(entry.name, entry.mimeType, entry.isDir)
-    var videoFrame by remember(entry.key, entry.modified, thumbUri) {
-        mutableStateOf<Bitmap?>(null)
-    }
-    LaunchedEffect(kind, thumbUri, entry.key, entry.modified) {
-        if (kind == FileKind.Video && thumbUri != null) {
-            videoFrame = withContext(Dispatchers.IO) {
-                runCatching {
-                    val retriever = MediaMetadataRetriever()
-                    try {
-                        retriever.setDataSource(context, thumbUri)
-                        retriever.getFrameAtTime(0)
-                    } finally {
-                        retriever.release()
-                    }
-                }.getOrNull()
-            }
+    BrowserContextAction(
+        text = stringResource(R.string.context_details),
+        onClick = onDetails,
+    )
+    if (!busy) {
+        onCopyTo?.let { action ->
+            BrowserContextAction(
+                text = stringResource(R.string.copy_to),
+                onClick = action,
+            )
         }
     }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
-    ) {
-        when {
-            kind == FileKind.Image && thumbUri != null -> AsyncImage(
-                model = thumbUri,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+    onRename?.let { action ->
+        BrowserContextAction(
+            text = stringResource(R.string.action_rename),
+            onClick = action,
+        )
+    }
+    onOpenAsText?.let { action ->
+        BrowserContextAction(
+            text = stringResource(R.string.action_open_as_text),
+            onClick = action,
+        )
+    }
+    onZip?.let { action ->
+        BrowserContextAction(
+            text = stringResource(R.string.zip_create),
+            onClick = action,
+        )
+    }
+    onExtract?.let { action ->
+        BrowserContextAction(
+            text = stringResource(R.string.extract),
+            onClick = action,
+        )
+    }
+    if (!busy) {
+        onDelete?.let { action ->
+            BrowserContextAction(
+                text = stringResource(R.string.selection_delete),
+                color = MaterialTheme.colorScheme.error,
+                onClick = action,
             )
-            kind == FileKind.Video && videoFrame != null -> Image(
-                bitmap = videoFrame?.asImageBitmap() ?: return@Box,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-            else -> Icon(
-                painter = painterResource(fileIconRes(kind)),
-                contentDescription = null,
-                tint = fileIconColor(kind),
-                modifier = Modifier.size(iconSize),
-            )
-        }
-        if (selected) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-            )
-        }
-        if (showCheckbox || selectionMode) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(3.dp)
-                    .size(18.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(
-                        if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                    )
-                    .border(
-                        1.dp,
-                        if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.outline
-                        },
-                        RoundedCornerShape(3.dp),
-                    )
-                    .clickable(enabled = onCheckboxToggle != null) {
-                        onCheckboxToggle?.invoke()
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (selected) {
-                    Icon(
-                        Icons.Filled.Check,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(12.dp),
-                    )
-                }
-            }
         }
     }
 }
-
 
 @Composable
 private fun LocalPreviewHost(
@@ -1814,11 +1806,12 @@ private fun LocalSearchResultsPane(
         else -> LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                start = 8.dp,
-                end = 8.dp,
-                top = 4.dp,
+                start = 16.dp,
+                end = 16.dp,
+                top = 8.dp,
                 bottom = 24.dp,
             ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(state.searchResults, key = { it.entry.key }) { result ->
                 LocalSearchResultRow(

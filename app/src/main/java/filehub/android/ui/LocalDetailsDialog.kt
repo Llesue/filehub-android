@@ -35,7 +35,6 @@ internal fun LocalDetailsDialog(
         name = entry.name,
         onDismiss = onDismiss,
     ) {
-        BrowserDetailRow(stringResource(R.string.file_path), path)
         BrowserDetailRow(
             stringResource(R.string.file_type),
             fileKindLabel(detectKind(entry.name, entry.mimeType, entry.isDir)),
@@ -57,5 +56,6 @@ internal fun LocalDetailsDialog(
             stringResource(R.string.file_modified),
             absoluteTimeText(entry.modified),
         )
+        BrowserDetailRow(stringResource(R.string.file_path), path)
     }
 }

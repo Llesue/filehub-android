@@ -143,10 +143,12 @@ internal fun BrowserFileGridCard(
     modifier: Modifier = Modifier,
     accessLabel: String? = null,
     contentDescription: String? = null,
+    dimmed: Boolean = false,
 ) {
     Surface(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (dimmed) 0.55f else 1f)
             .combinedClickable(
                 onClick = {
                     if (selected) onToggle() else onEntry()

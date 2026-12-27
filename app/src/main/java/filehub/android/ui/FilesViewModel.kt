@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import java.util.UUID
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import coil3.ImageLoader
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.lifecycle.ViewModel
@@ -118,6 +119,7 @@ data class FileBrowserState(
     val path: String = "",
     val entries: List<FileEntry> = emptyList(),
     val loading: Boolean = false,
+    val refreshing: Boolean = false,
     val loadingMore: Boolean = false,
     val nextCursor: String? = null,
     val readOnly: Boolean = false,
@@ -217,6 +219,8 @@ class FilesViewModel(
     private var activeToken: String? = null
 
     private var loadJob: Job? = null
+    private var refreshStartedAt = 0L
+    private var refreshClearJob: Job? = null
     private var navJob: Job? = null
     private var imageInfoJob: Job? = null
     private var uploadRefreshJob: Job? = null
@@ -463,8 +467,40 @@ class FilesViewModel(
         val current = _state.value
         if (current.root == null || current.profile == null) return
         loadJob?.cancel()
-        _state.update { it.copy(loading = it.entries.isEmpty(), error = null, stale = false) }
+        refreshClearJob?.cancel()
+        refreshStartedAt = SystemClock.elapsedRealtime()
+        _state.update {
+            it.copy(
+                loading = it.entries.isEmpty(),
+                refreshing = it.entries.isNotEmpty(),
+                error = null,
+                stale = false,
+            )
+        }
         load(path = current.path, append = false)
+    }
+
+    fun refreshOnResume() {
+        val current = _state.value
+        if (current.root == null || current.profile == null ||
+            current.loading || current.loadingMore || current.refreshing
+        ) {
+            return
+        }
+        loadJob?.cancel()
+        _state.update { it.copy(error = null, stale = false) }
+        load(path = current.path, append = false)
+    }
+
+    private fun finishRefreshIfNeeded() {
+        if (!_state.value.refreshing) return
+        val remaining = MIN_REFRESH_VISIBLE_MS -
+            (SystemClock.elapsedRealtime() - refreshStartedAt)
+        refreshClearJob?.cancel()
+        refreshClearJob = viewModelScope.launch {
+            if (remaining > 0) delay(remaining)
+            _state.update { it.copy(refreshing = false) }
+        }
     }
 
     fun navigateTo(path: String) {
@@ -2290,6 +2326,7 @@ class FilesViewModel(
                         if (entry != null) showPreview(entry)
                     }
                 }
+                finishRefreshIfNeeded()
             }.onFailure { error ->
                 if (error is CancellationException) throw error
                 val apiError = error as? FileHubApiException
@@ -2308,6 +2345,7 @@ class FilesViewModel(
                         error = if (needsLogin) null else error.toUserMessage(application),
                     )
                 }
+                finishRefreshIfNeeded()
             }
         }
     }

@@ -37,7 +37,9 @@ data class LocalEntry(
     val modified: Long,
     val mimeType: String,
     val writable: Boolean = true,
-)
+) {
+    val hidden: Boolean get() = name.startsWith(".")
+}
 
 internal enum class LocalFsErrorKind {
     InvalidName,

@@ -53,6 +53,8 @@ class LayoutMetricsTest {
         assertEquals(2, fileGridColumns(390f))
         assertEquals(4, fileGridColumns(820f))
         assertEquals(6, fileGridColumns(1920f))
+        assertEquals(3, browserGridColumns(820f, columnMode = true))
+        assertEquals(4, browserGridColumns(820f, columnMode = false))
         assertEquals(1, rootGridColumns(390f))
         assertEquals(2, rootGridColumns(700f))
         assertEquals(4, rootGridColumns(1920f))
