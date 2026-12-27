@@ -110,4 +110,117 @@ class SyncTargetsTest {
         assertEquals("legacy-p1", legacyFolderTaskId("p1"))
         assertEquals(legacyFolderTaskId("p1"), legacyFolderTaskId("p1"))
     }
+
+    private fun photoConfig(
+        remotePath: String = "landing/phone/mi",
+        enabled: Boolean = true,
+        albumSubfolders: Boolean = true,
+        rootId: Long = 1,
+    ) = PhotoSyncConfigEntity(
+        profileId = "p1",
+        enabled = enabled,
+        rootId = rootId,
+        remotePath = remotePath,
+        albumSubfolders = albumSubfolders,
+    )
+
+    @Test
+    fun `folder under photo root is safe when albums live elsewhere`() {
+        val photo = photoConfig()
+        assertFalse(
+            SyncTargets.folderOverlapsPhoto(
+                1,
+                "landing/phone/mi/Download",
+                photo,
+                listOf("landing/phone/mi/DCIM/Camera/IMG_1.jpg"),
+            ),
+        )
+    }
+
+    @Test
+    fun `folder containing an actual album directory overlaps photo sync`() {
+        val photo = photoConfig()
+        val entries = listOf("landing/phone/mi/DCIM/Camera/IMG_1.jpg")
+        assertTrue(
+            SyncTargets.folderOverlapsPhoto(1, "landing/phone/mi/DCIM", photo, entries),
+        )
+        assertTrue(
+            SyncTargets.folderOverlapsPhoto(1, "landing/phone/mi/DCIM/Camera", photo, entries),
+        )
+    }
+
+    @Test
+    fun `folder overlapping a photo album named Download is blocked`() {
+        val photo = photoConfig()
+        assertTrue(
+            SyncTargets.folderOverlapsPhoto(
+                1,
+                "landing/phone/mi/Download",
+                photo,
+                listOf("landing/phone/mi/Download/photo.jpg"),
+            ),
+        )
+    }
+
+    @Test
+    fun `folder containing photo root still overlaps`() {
+        val photo = photoConfig()
+        assertTrue(
+            SyncTargets.folderOverlapsPhoto(1, "landing/phone", photo, emptyList()),
+        )
+        assertTrue(
+            SyncTargets.folderOverlapsPhoto(1, "landing/phone/mi", photo, emptyList()),
+        )
+    }
+
+    @Test
+    fun `disabled photo sync does not block folder sync`() {
+        val photo = photoConfig(enabled = false)
+        assertFalse(
+            SyncTargets.folderOverlapsPhoto(1, "landing/phone/mi", photo, emptyList()),
+        )
+    }
+
+    @Test
+    fun `photo sync without album subfolders only blocks folders containing its root`() {
+        val photo = photoConfig(albumSubfolders = false)
+        assertFalse(
+            SyncTargets.folderOverlapsPhoto(
+                1,
+                "landing/phone/mi/Download",
+                photo,
+                listOf("landing/phone/mi/photo.jpg"),
+            ),
+        )
+        assertTrue(
+            SyncTargets.folderOverlapsPhoto(1, "landing/phone/mi", photo, emptyList()),
+        )
+    }
+
+    @Test
+    fun `photo overlap requires the same root`() {
+        val photo = photoConfig()
+        assertFalse(
+            SyncTargets.folderOverlapsPhoto(2, "landing/phone/mi", photo, emptyList()),
+        )
+    }
+
+    @Test
+    fun `deselected album entries no longer block overlapping folder`() {
+        val photo = photoConfig().copy(albumsJson = "[1]")
+        val rows = listOf(
+            PhotoRemotePathRow(1, "landing/phone/mi/DCIM/Camera/IMG_1.jpg"),
+            PhotoRemotePathRow(2, "landing/phone/mi/Download/old.jpg"),
+        )
+        val active = SyncTargets.activePhotoEntryPaths(photo, rows)
+        assertEquals(listOf("landing/phone/mi/DCIM/Camera/IMG_1.jpg"), active)
+        assertFalse(
+            SyncTargets.folderOverlapsPhoto(
+                1,
+                "landing/phone/mi/Download",
+                photo,
+                active,
+            ),
+        )
+    }
 }

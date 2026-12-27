@@ -103,4 +103,78 @@ class FolderSyncDecisionTest {
         )
         assertEquals(FolderAction.IGNORE, action)
     }
+
+    @Test
+    fun uploadModePropagatesLocalDeleteToRemote() {
+        val action = decideFolderAction(
+            mode = "upload",
+            deleteSync = true,
+            allowDeletes = true,
+            local = null,
+            remote = SyncSide(10, 100),
+            base = base(),
+        )
+        assertEquals(FolderAction.DELETE_REMOTE, action)
+    }
+
+    @Test
+    fun uploadModeDoesNotDeleteLocalWhenRemoteMissing() {
+        val action = decideFolderAction(
+            mode = "upload",
+            deleteSync = true,
+            allowDeletes = true,
+            local = SyncSide(10, 100),
+            remote = null,
+            base = base(),
+        )
+        assertEquals(FolderAction.IGNORE, action)
+    }
+
+    @Test
+    fun downloadModePropagatesRemoteDeleteToLocal() {
+        val action = decideFolderAction(
+            mode = "download",
+            deleteSync = true,
+            allowDeletes = true,
+            local = SyncSide(10, 100),
+            remote = null,
+            base = base(),
+        )
+        assertEquals(FolderAction.DELETE_LOCAL, action)
+    }
+
+    @Test
+    fun downloadModeDoesNotDeleteRemoteWhenLocalMissing() {
+        val action = decideFolderAction(
+            mode = "download",
+            deleteSync = true,
+            allowDeletes = true,
+            local = null,
+            remote = SyncSide(10, 100),
+            base = base(),
+        )
+        assertEquals(FolderAction.IGNORE, action)
+    }
+
+    @Test
+    fun oneWayDeletePropagationRequiresDeleteSwitch() {
+        val upload = decideFolderAction(
+            mode = "upload",
+            deleteSync = false,
+            allowDeletes = true,
+            local = null,
+            remote = SyncSide(10, 100),
+            base = base(),
+        )
+        val download = decideFolderAction(
+            mode = "download",
+            deleteSync = false,
+            allowDeletes = true,
+            local = SyncSide(10, 100),
+            remote = null,
+            base = base(),
+        )
+        assertEquals(FolderAction.IGNORE, upload)
+        assertEquals(FolderAction.IGNORE, download)
+    }
 }

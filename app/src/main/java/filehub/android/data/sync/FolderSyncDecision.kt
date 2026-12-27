@@ -81,7 +81,7 @@ internal fun decideFolderAction(
     if (local != null) {
         if (hasBase) {
             if (localChanged) return FolderAction.CONFLICT
-            return if (allowDeletes && deleteSync && mode != "download") {
+            return if (allowDeletes && deleteSync && mode != "upload") {
                 FolderAction.DELETE_LOCAL
             } else {
                 FolderAction.IGNORE
@@ -91,7 +91,7 @@ internal fun decideFolderAction(
     }
     if (hasBase) {
         if (remoteChanged) return FolderAction.CONFLICT
-        return if (allowDeletes && deleteSync && mode != "upload") {
+        return if (allowDeletes && deleteSync && mode != "download") {
             FolderAction.DELETE_REMOTE
         } else {
             FolderAction.IGNORE

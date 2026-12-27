@@ -30,14 +30,15 @@ class PhotoSyncRepository(
 
     suspend fun config(profileId: String): PhotoSyncConfigEntity? = dao.config(profileId)
 
+    suspend fun activeRemotePaths(config: PhotoSyncConfigEntity): List<String> =
+        SyncTargets.activePhotoEntryPaths(config, dao.remotePathRows(config.profileId))
+
     suspend fun save(
         config: PhotoSyncConfigEntity,
         resetEntries: Boolean = false,
         allowOverlap: Boolean = false,
     ) {
-        if (config.enabled && !allowOverlap &&
-            targetGuard.photoConflicts(config.profileId, config.rootId, config.remotePath)
-        ) {
+        if (config.enabled && !allowOverlap && targetGuard.photoConflicts(config)) {
             throw SyncTargetOverlapException()
         }
         val previous = dao.config(config.profileId)
@@ -47,7 +48,7 @@ class PhotoSyncRepository(
                 previous.albumSubfolders != config.albumSubfolders
             )
         val albumsChanged = previous != null &&
-            decodeAlbums(previous.albumsJson) != decodeAlbums(config.albumsJson)
+            decodePhotoAlbums(previous.albumsJson) != decodePhotoAlbums(config.albumsJson)
         val stored = if (previous == null || targetChanged || albumsChanged) {
             config.copy(
                 lastScanAt = 0,
@@ -250,16 +251,16 @@ class PhotoSyncRepository(
     }
 
     fun selectedAlbums(config: PhotoSyncConfigEntity): Set<Long>? =
-        decodeAlbums(config.albumsJson)
+        decodePhotoAlbums(config.albumsJson)
 
     fun encodeAlbums(albums: Set<Long>?): String? =
         albums?.let { Json.encodeToString(it.sorted()) }
-
-    private fun decodeAlbums(raw: String?): Set<Long>? =
-        raw?.let { value ->
-            runCatching { Json.decodeFromString<List<Long>>(value).toSet() }.getOrNull()
-        }
 }
+
+internal fun decodePhotoAlbums(raw: String?): Set<Long>? =
+    raw?.let { value ->
+        runCatching { Json.decodeFromString<List<Long>>(value).toSet() }.getOrNull()
+    }
 
 object PhotoSyncScheduler {
     private fun periodicName(profileId: String) = "photo-sync-periodic-$profileId"

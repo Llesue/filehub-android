@@ -1606,13 +1606,15 @@ class FolderSyncWorker(
         profileId: String,
         config: FolderSyncConfigEntity,
     ): Boolean {
-        val photo = (applicationContext as FileHubApplication).container
-            .photoSyncRepository.config(profileId) ?: return false
-        return SyncTargets.overlaps(
+        val photoRepository = (applicationContext as FileHubApplication).container
+            .photoSyncRepository
+        val photo = photoRepository.config(profileId) ?: return false
+        if (!photo.enabled) return false
+        return SyncTargets.folderOverlapsPhoto(
             config.rootId,
             config.remotePath,
-            photo.rootId,
-            photo.remotePath,
+            photo,
+            photoRepository.activeRemotePaths(photo),
         )
     }
 

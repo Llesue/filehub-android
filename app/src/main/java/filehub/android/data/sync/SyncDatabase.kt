@@ -65,6 +65,11 @@ data class PhotoSyncEntryEntity(
     @ColumnInfo(defaultValue = "0") val hashVersion: Int = 0,
 )
 
+data class PhotoRemotePathRow(
+    val bucketId: Long,
+    val remotePath: String,
+)
+
 @Entity(tableName = "folder_sync_config")
 data class FolderSyncConfigEntity(
     @PrimaryKey val id: String,
@@ -356,6 +361,9 @@ interface PhotoSyncDao {
 
     @Query("SELECT * FROM photo_sync_entries WHERE profileId = :profileId")
     suspend fun entries(profileId: String): List<PhotoSyncEntryEntity>
+
+    @Query("SELECT bucketId, remotePath FROM photo_sync_entries WHERE profileId = :profileId")
+    suspend fun remotePathRows(profileId: String): List<PhotoRemotePathRow>
 
     @Query("SELECT * FROM photo_sync_entries WHERE profileId = :profileId AND signature = :signature")
     suspend fun entry(profileId: String, signature: String): PhotoSyncEntryEntity?

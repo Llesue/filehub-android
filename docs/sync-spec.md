@@ -147,9 +147,10 @@ uploadId?, lastSyncedAt, error?, conflict?
 | changed | absent | upload |
 | changed | unchanged | upload |
 | changed | changed | conflict |
-| unchanged | absent | upload（恢复远端） |
+| unchanged | absent | ignored（上传模式保留本地，不反向删除） |
 | unchanged | changed | conflict（远端被外部修改） |
-| absent | * | ignored（上传模式不删远端） |
+| absent | unchanged (base) | deleteSync ? deleteRemote : ignored |
+| absent | changed | conflict |
 
 ### 5.3 download
 
@@ -159,8 +160,9 @@ uploadId?, lastSyncedAt, error?, conflict?
 | unchanged | changed | download |
 | changed | * | conflict（不覆盖本地修改） |
 | new | new/changed | 相同 → synced；不同 → conflict |
-| absent | unchanged (base) | ignored（下载模式默认不删本地；deleteSync 开启则 deleteLocal） |
-| * | absent | ignored（下载模式不因远端删除而删本地） |
+| absent | unchanged (base) | ignored（下载模式保留远端，不反向删除） |
+| unchanged (base) | absent | deleteSync ? deleteLocal : ignored |
+| changed | absent | conflict |
 
 > 上传/下载模式的冲突默认"保留两端"，用户可逐文件选择覆盖方向；不自动。
 
@@ -202,12 +204,14 @@ uploadId?, lastSyncedAt, error?, conflict?
   - 本地删除 → 远端文件保留，Entry 标记 `ignored`；
   - 远端删除 → 本地文件保留，Entry 标记 `ignored`；
   - 不自动恢复、不重复传输。
-- 开启时：
-  - 本地删除且远端未改 → 删除远端；
-  - 远端删除且本地未改 → 删除本地（SAF delete）；
+- 开启时按同步方向传播：
+  - upload：本地删除且远端未改 → 删除远端；远端删除且本地未改 → 保留本地（忽略）；
+  - download：远端删除且本地未改 → 删除本地（SAF delete）；本地删除且远端未改 → 保留远端（忽略）；
+  - two_way：本地删除且远端未改 → 删除远端；远端删除且本地未改 → 删除本地（SAF delete）；
   - 任一方已改 → 冲突，不删。
 - 删除远端是永久删除（FileHub 无回收站）；开启开关时二次确认，并提示"改名会按删+增处理"。
 - 批量删除失败：单文件失败记录，不阻塞；下轮重试。
+- 相册同步目标保护按当前选中相册的实际写入目录判断：相册同步关闭时不拦截；开启按相册子目录时，只有目录同步范围包含相册根目录或当前选中相册的已有子目录才拦截，父目录下的独立子目录（如 `Download`）可正常双向同步；取消选择某个相册后，该相册的旧记录也不再参与重叠判断。
 
 ---
 

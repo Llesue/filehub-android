@@ -15,13 +15,47 @@ internal object SyncTargets {
         return a == b || a.startsWith("$b/") || b.startsWith("$a/")
     }
 
-    /**
-     * Target used by the photo sync; album subfolders make it the parent of the
-     * directories it actually writes, which is what folder sync may collide with.
-     */
-    fun photoPath(config: PhotoSyncConfigEntity): String = normalize(config.remotePath)
+    private fun containsPath(ancestor: String, descendant: String): Boolean {
+        val a = normalize(ancestor)
+        val b = normalize(descendant)
+        if (a.isEmpty()) return true
+        return b == a || b.startsWith("$a/")
+    }
 
-    fun folderPath(config: FolderSyncConfigEntity): String = normalize(config.remotePath)
+    /**
+     * Whether folder sync can read, write, or delete files managed by photo
+     * sync. Album subfolders make photo sync write to subdirectories below its
+     * configured root, so a sibling folder like Downloads is safe unless a
+     * photo album directory actually falls inside it.
+     */
+    fun folderOverlapsPhoto(
+        folderRootId: Long,
+        folderPath: String,
+        photo: PhotoSyncConfigEntity?,
+        photoEntryPaths: Iterable<String>,
+    ): Boolean {
+        if (photo == null || !photo.enabled || folderRootId != photo.rootId) return false
+        val folder = normalize(folderPath)
+        val photoBase = normalize(photo.remotePath)
+        if (containsPath(folder, photoBase)) return true
+        if (!photo.albumSubfolders) return false
+        return photoEntryPaths.any { rawPath ->
+            val filePath = normalize(rawPath)
+            if (filePath.isEmpty()) return@any false
+            val directory = filePath.substringBeforeLast('/', "")
+            directory.isNotEmpty() && containsPath(folder, directory)
+        }
+    }
+
+    fun activePhotoEntryPaths(
+        photo: PhotoSyncConfigEntity,
+        rows: List<PhotoRemotePathRow>,
+    ): List<String> {
+        val selected = decodePhotoAlbums(photo.albumsJson)
+        return rows
+            .filter { selected == null || it.bucketId in selected }
+            .map { it.remotePath }
+    }
 
     /**
      * Two folder tasks on the same local folder would fight over the same files.
@@ -52,11 +86,21 @@ class SyncTargetGuard(
     private val photoDao: PhotoSyncDao,
     private val folderDao: FolderSyncDao,
 ) {
-    suspend fun photoConflicts(profileId: String, rootId: Long, remotePath: String): Boolean {
-        val folders = folderDao.tasks(profileId)
+    private suspend fun activePhotoPaths(photo: PhotoSyncConfigEntity): List<String> =
+        SyncTargets.activePhotoEntryPaths(photo, photoDao.remotePathRows(photo.profileId))
+
+    suspend fun photoConflicts(config: PhotoSyncConfigEntity): Boolean {
+        if (!config.enabled) return false
+        val paths = activePhotoPaths(config)
+        val folders = folderDao.tasks(config.profileId)
         return folders.any { folder ->
             folder.enabled && folder.localTreeUri.isNotBlank() &&
-                SyncTargets.overlaps(rootId, remotePath, folder.rootId, folder.remotePath)
+                SyncTargets.folderOverlapsPhoto(
+                    folder.rootId,
+                    folder.remotePath,
+                    config,
+                    paths,
+                )
         }
     }
 
@@ -70,7 +114,12 @@ class SyncTargetGuard(
     ): Boolean {
         val photo = photoDao.config(profileId)
         if (photo != null && photo.enabled &&
-            SyncTargets.overlaps(rootId, remotePath, photo.rootId, photo.remotePath)
+            SyncTargets.folderOverlapsPhoto(
+                rootId,
+                remotePath,
+                photo,
+                activePhotoPaths(photo),
+            )
         ) {
             return true
         }
